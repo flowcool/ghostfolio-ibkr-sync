@@ -21,7 +21,7 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 0
     cooldown:
-      default-days: 3
+      default-days: 7
     groups:
       github-actions:
         patterns:
@@ -33,4 +33,4 @@ updates:
       interval: "weekly"
     open-pull-requests-limit: 0
     cooldown:
-      default-days: 3
+      default-days: 7
