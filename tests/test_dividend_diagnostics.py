@@ -116,6 +116,8 @@ def test_versioned_dividend_report_normalizes_pence_gross_and_fee(monkeypatch):
     ("other-date", "uncertain", 1),
     ("mixed-source-currencies", "uncertain", 1),
     ("partial", "uncertain", 1),
+    ("partial-with-equal-money", "uncertain", 1),
+    ("repeated-action", "uncertain", 1),
 ])
 def test_versioned_dividend_report_split_totals(monkeypatch, scenario, expected, to_check):
     first = div_xml(amount="1500").replace('currency="USD"', 'currency="JPY"')
@@ -136,6 +138,12 @@ def test_versioned_dividend_report_split_totals(monkeypatch, scenario, expected,
         # Two destination amounts still sum to source gross and fee, but one action is missing.
         second = (second.replace('amount="3000"', 'amount="2800"')
                   + second.replace('amount="3000"', 'amount="200"').replace('actionID="A2"', 'actionID="A3"'))
+    elif scenario == "repeated-action":
+        first = first.replace('amount="1500"', 'amount="4500"')
+        second = ""
+        rows[1]["comment"] = rows[0]["comment"]
+    elif scenario == "partial-with-equal-money":
+        rows = [destination(comment="IBKR#v2#U1:DIVIDEND:A1", currency="JPY", unitPrice=45, fee=689)]
     findings = comparison(monkeypatch, rows, report(divs=first + second + tax))
     assert len(findings) == 1
     finding = findings[0]
@@ -147,6 +155,33 @@ def test_versioned_dividend_report_split_totals(monkeypatch, scenario, expected,
         block = diagnostics.format_historical_dividend_finding(finding, ACC)
         assert "Difference (Ghostfolio minus IBKR): gross +0 JPY, fee +0 JPY" in block
         assert "Action: No action needed." in block
+    elif scenario == "partial-with-equal-money":
+        block = diagnostics.format_historical_dividend_finding(finding, ACC)
+        assert "incomplete versioned dividend action coverage" in block
+        assert "Proposed match" not in block
+
+
+def test_versioned_dividend_report_leaves_unidentified_same_day_row_uncertain(monkeypatch):
+    rows = [destination(comment="IBKR#v2#U1:DIVIDEND:A1"),
+            destination(id="manual", comment="Imported by hand", unitPrice=0.1)]
+    source, unmatched = comparison(monkeypatch, rows)
+    assert source["readable"]["class"] == "coherent"
+    assert unmatched["readable"]["label"] == "uncertain"
+    assert "delete" not in diagnostics.format_historical_dividend_finding(unmatched, ACC)
+
+
+def test_versioned_dividend_report_clamps_withholding_per_action(monkeypatch):
+    first = div_xml(amount="15")
+    second = div_xml(amount="10").replace('actionID="A1"', 'actionID="A2"')
+    tax = first.replace('type="Dividends"', 'type="Withholding Tax"').replace('amount="15"', 'amount="-3"')
+    refund = second.replace('type="Dividends"', 'type="Withholding Tax"').replace('amount="10"', 'amount="2"')
+    rows = [destination(comment="IBKR#v2#U1:DIVIDEND:A1", unitPrice=0.15, fee=3),
+            destination(id="dividend-2", comment="IBKR#v2#U1:DIVIDEND:A2", unitPrice=0.10)]
+    finding, = comparison(monkeypatch, rows, report(divs=first + second + tax + refund))
+    assert finding["readable"]["class"] == "information"
+    assert finding["source_fee"] == 3 and finding["fee_delta"] == 0
+    block = diagnostics.format_historical_dividend_finding(finding, ACC)
+    assert "IBKR fee after netting all withholding: 1.00 USD" in block
 
 
 def test_v2_generation_dedup_raw_historical_comment_remains_visible_with_mapping(monkeypatch):

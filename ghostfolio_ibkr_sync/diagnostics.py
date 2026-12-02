@@ -277,6 +277,29 @@ def _historical_source_values(dividend: DividendGroup) -> dict[str, Any]:
         return {}
 
 
+def _versioned_split_fees(dividend: DividendGroup, tax_rows: Sequence[dict[str, str]],
+                          candidates: Sequence[Evidence]) -> list[Decimal] | None:
+    """Keep each action's withholding and refunds together before clamping."""
+    payment_keys = {(row["accountId"], row["actionID"]): tuple(row[key] for key in DIVIDEND_PAYMENT_KEYS)
+                    for row in dividend["payments"]}
+    taxes: defaultdict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
+    for row in tax_rows:
+        action = row.get("accountId", ""), row.get("actionID", "")
+        payment = payment_keys.get(action)
+        if (payment is None or tuple(row.get(key) for key in DIVIDEND_PAYMENT_KEYS[:-1]) != payment[:-1]
+                or (row.get("exDate") and row["exDate"] != payment[-1])):
+            return None
+        taxes[action].append(row)
+    fees = []
+    for item in candidates:
+        account, _, action_id = item["versioned_identity"]
+        tax = _dividend_cash_sum(taxes.pop((account, action_id), []))
+        if tax is None:
+            return None
+        fees.append(max(Decimal(0), tax.copy_negate()))
+    return None if any(_dividend_cash_sum(rows) != 0 for rows in taxes.values()) else fees
+
+
 def _historical_proximity(positions: Positions, account_id: str, evidence: Sequence[Evidence],
                           symbol: str | None, dividend: DividendGroup) -> dict[str, Any] | None:
     """Weak candidates that make the import path skip an absent group by proximity.
@@ -393,6 +416,9 @@ def historical_dividend_findings(dividends: Sequence[DividendGroup], account_id:
         if len({item["activity"].get("id") for item in candidates}) != len(candidates):
             finding["reason"] = "duplicate destination activity identity"
             continue
+        if versioned and len({item["versioned_identity"] for item in candidates}) != len(candidates):
+            finding["reason"] = "repeated versioned dividend action"
+            continue
         valid = not any(
             check["status"] == "fail"
             or (versioned and check["check"] == "date" and check["status"] != "pass")
@@ -453,9 +479,13 @@ def historical_dividend_findings(dividends: Sequence[DividendGroup], account_id:
         if gross is None or tax is None or gross <= 0:
             finding["reason"] = "missing or invalid source money evidence"
             continue
+        action_fees = _versioned_split_fees(dividend, tax_rows, candidates) if versioned_split else []
+        if action_fees is None:
+            finding["reason"] = "missing or conflicting withholding association"
+            continue
         with localcontext() as context:
-            numbers = [gross, tax] + [value[field] for value in decoded.values()
-                                     for field in ("gross", "fee", "quantity")]
+            numbers = [gross, tax, *action_fees] + [value[field] for value in decoded.values()
+                                                  for field in ("gross", "fee", "quantity")]
             if quantity is not None:
                 numbers.append(quantity)
             context.prec = max(28, max(value.adjusted() for value in numbers)
@@ -466,11 +496,14 @@ def historical_dividend_findings(dividends: Sequence[DividendGroup], account_id:
                 source_fee = max(Decimal(0), tax.copy_negate()) * unit[1]
                 signed_tax_total = tax * unit[1]
                 if versioned_split:
+                    split_fee = sum(action_fees, Decimal(0)) * unit[1]
+                    if split_fee != source_fee:
+                        finding["group_fee"] = source_fee
                     finding.update(
                         category="versioned_split", reason="complete versioned dividend action coverage",
-                        source_gross=source_gross, source_fee=source_fee,
+                        source_gross=source_gross, source_fee=split_fee,
                         gross_delta=sum(value["gross"] for value in decoded.values()) - source_gross,
-                        fee_delta=sum(value["fee"] for value in decoded.values()) - source_fee,
+                        fee_delta=sum(value["fee"] for value in decoded.values()) - split_fee,
                         quantity_deltas=[], signed_tax_rows=[dict(row) for row in tax_rows],
                         signed_tax_total=signed_tax_total)
                     continue
@@ -724,7 +757,10 @@ def classify_dividend_findings(findings: list[Finding]) -> list[Finding]:
     whole list; it never changes a finding's category. Every finding that is not
     coherent, outside window, information or noise is "to_check" with its reason.
     """
-    compared = [f for f in findings if f["source"] is not None and "representations" in f]
+    compared = [
+        f for f in findings
+        if f["source"] is not None and "representations" in f and not f.get("versioned")
+    ]
     twins = defaultdict(list)
     for finding in findings:
         if (finding["source"] is not None or finding["category"] != "uncertain"
@@ -818,7 +854,8 @@ def classify_dividend_findings(findings: list[Finding]) -> list[Finding]:
         if twins[id(group)]:
             group["readable"]["related"] = [tid for twin in twins[id(group)] for tid in twin["activity_ids"]]
     for finding in findings:
-        if finding["source"] is not None and finding["category"] != "versioned_split":
+        if (finding["source"] is not None
+                and (not finding.get("versioned") or "representations" in finding)):
             finding["match"] = _propose_match(finding, twins.get(id(finding), []))
             for twin in twins.get(id(finding), []):
                 twin["match"] = finding["match"]
@@ -941,6 +978,8 @@ def _finding_action(finding: Finding) -> str:
         return "No action: IBKR rounding accepted."
     if finding["category"] == "versioned_split" and finding["readable"]["class"] == "to_check":
         return "Compare the total for these activities with the IBKR statement."
+    if finding.get("versioned") and finding["category"] == "uncertain" and diagnostic_requires_action(finding):
+        return "Check the dividend actions on the IBKR statement and their Ghostfolio activities."
     if finding["reason"] in DIAGNOSTIC_LIMITATIONS:
         return _readable_action(finding["readable"])
     match = finding.get("match")
@@ -1006,6 +1045,9 @@ def format_historical_dividend_finding(finding: Finding, account_id: str) -> str
             lines.append(f"  IBKR: quantity {_plain(finding['source_quantity'])}, "
                          f"gross {_plain_money(finding['source_gross'], currency)} {currency}, "
                          f"fee {_plain_money(finding['source_fee'], currency)} {currency}")
+            if "group_fee" in finding:
+                lines.append(f"  IBKR fee after netting all withholding: "
+                             f"{_plain_money(finding['group_fee'], currency)} {currency}")
         else:
             lines.append(f"  IBKR: {_plain(finding['source'])}")
     else:
