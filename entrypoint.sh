@@ -34,8 +34,10 @@ if [ -n "$CRON" ]; then
         exit 1
     fi
     echo 'Running with validated cron schedule'
+    umask 027
     exec supercronic -passthrough-logs -split-logs "$crontab_path"
 else
     echo "Running once (no CRON schedule set)"
+    umask 027
     exec python -m ghostfolio_ibkr_sync
 fi

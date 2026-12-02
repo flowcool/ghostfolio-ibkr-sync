@@ -73,7 +73,7 @@ def test_success_journals_preimages_and_repeat_resume_is_idempotent(world):
     assert pair["manual_preimage"]["comment"] is None
     assert pair["synced_preimage"] == world["synced"]
     assert pair["put"] == pair["delete"] == "succeeded"
-    assert world["path"].stat().st_mode & 0o777 == 0o600
+    assert world["path"].stat().st_mode & 0o777 == 0o640
     resume(world)
     assert world["calls"] == ["PUT", "DELETE"]
 
@@ -243,7 +243,7 @@ def test_journal_update_failure_after_delete_is_recovered_as_complete(world, mon
 def test_world_readable_journal_refused(world):
     apply(world)
     world["path"].chmod(0o644)
-    with pytest.raises(RuntimeError, match="private permissions"):
+    with pytest.raises(RuntimeError, match="group-writable or accessible to others"):
         resume(world)
 
 

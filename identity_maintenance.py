@@ -87,14 +87,14 @@ def publish_private(output: Path, files: dict[str, bytes], inputs: list[Path]) -
     # Rename may replace our own empty reservation, never an earlier output.
     with tempfile.TemporaryDirectory(prefix=".identity-preview-", dir=target.parent) as staging:
         stage = Path(staging) / "review"
-        stage.mkdir(mode=0o700)
+        stage.mkdir(mode=0o750)
         for name, data in files.items():
-            descriptor = os.open(stage / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            descriptor = os.open(stage / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
             with os.fdopen(descriptor, "wb") as stream:
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-        target.mkdir(mode=0o700, parents=False, exist_ok=False)
+        target.mkdir(mode=0o750, parents=False, exist_ok=False)
         try:
             stage.rename(target)
         except OSError:

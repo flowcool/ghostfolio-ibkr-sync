@@ -20,6 +20,9 @@ from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 
 from ghostfolio_ibkr_sync.activity_review import (
+    DIR_MODE,
+    FILE_MODE,
+    GROUP_OTHER_DENY,
     atomic_yaml,
     file_bytes,
     fingerprint,
@@ -283,10 +286,10 @@ def private_directory(path: Path) -> None:
     if (
         not stat.S_ISDIR(info.st_mode)
         or info.st_uid != os.getuid()
-        or info.st_mode & 0o077
+        or info.st_mode & GROUP_OTHER_DENY
         or info.st_mode & 0o700 != 0o700
     ):
-        raise RuntimeError("Corporate-action directory must be private and writable")
+        raise RuntimeError("Corporate-action directory must be owner-writable, group-readable at most and closed to others")
 
 
 def open_store(filename: str, input_files: list[str], *, simulation: bool) -> Store:
@@ -314,7 +317,8 @@ def open_store(filename: str, input_files: list[str], *, simulation: bool) -> St
                 raise RuntimeError("Corporate-action output overlaps an input")
     if any(source.resolve().is_relative_to(evidence.resolve()) for source in inputs):
         raise RuntimeError("Corporate-action evidence overlaps an input")
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, FILE_MODE)
+    os.fchmod(fd, FILE_MODE)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         original = file_bytes(path)
@@ -336,7 +340,8 @@ def open_store(filename: str, input_files: list[str], *, simulation: bool) -> St
         ):
             raise RuntimeError("Invalid corporate-action state schema")
         if not evidence.exists():
-            evidence.mkdir(mode=0o700)
+            evidence.mkdir(mode=DIR_MODE)
+            evidence.chmod(DIR_MODE)
         private_directory(evidence)
         return {
             "path": path,
@@ -386,7 +391,8 @@ def immutable_object(path: Path, data: bytes, inputs: list[Path]) -> None:
         if path.read_bytes() != data:
             raise RuntimeError("Retained corporate-action object hash changed")
         return
-    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, FILE_MODE)
+    os.fchmod(fd, FILE_MODE)
     with os.fdopen(fd, "wb") as stream:
         stream.write(data)
         stream.flush()
@@ -1606,7 +1612,8 @@ def confirm_notification(plan: NotificationPlan) -> bool:
         private_directory(path.parent)
         safe_path(path, [])
         safe_path(lock, [])
-        fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, FILE_MODE)
+        os.fchmod(fd, FILE_MODE)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if file_bytes(path) != plan["original"]:
             raise RuntimeError("Corporate-action delivery generation changed")

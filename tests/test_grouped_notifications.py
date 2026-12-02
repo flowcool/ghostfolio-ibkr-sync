@@ -52,7 +52,7 @@ def test_unchanged_then_exact_seven_day_reminder(delivery, caplog):
     assert len(calls) == 2
     assert "review_approval (144)" in calls[1][2]
     assert "PRIVATE-EVENT" not in calls[1][2] and "123456.78" not in calls[1][2]
-    assert state_path().stat().st_mode & 0o777 == 0o600
+    assert state_path().stat().st_mode & 0o777 == 0o640
 
 
 def test_changes_new_reason_count_up_down_and_all_clear(delivery):

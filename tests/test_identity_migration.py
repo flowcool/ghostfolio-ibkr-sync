@@ -76,8 +76,8 @@ def test_v2_migration_offline_private_exact_deterministic(case):
     assert manifest["pending"] == []
     assert manifest["selection_proof"]["equal"] is True
     assert all(p.read_bytes() == data for p, data in before.items())
-    assert (root / "first").stat().st_mode & 0o777 == 0o700
-    assert all(p.stat().st_mode & 0o777 == 0o600 for p in (root / "first").iterdir())
+    assert (root / "first").stat().st_mode & 0o777 == 0o750
+    assert all(p.stat().st_mode & 0o777 == 0o640 for p in (root / "first").iterdir())
     config["symbol_mapping"] = {"TEST": "TEST.US"}
     save()
     assert migration.preview(inputs, root / "changed") != first
@@ -905,8 +905,8 @@ def test_v2_migration_apply_rollback_exact_preservation(apply_case):
     assert record["status"] == "complete"
     assert all(r["status"] == "verified" for r in record["rows"].values())
     assert record["rows"]["row-1"]["preimage"]["fee"] == "0.01"
-    assert journal.stat().st_mode & 0o777 == 0o600
-    assert Path(str(journal) + ".lock").stat().st_mode & 0o777 == 0o600
+    assert journal.stat().st_mode & 0o777 == 0o640
+    assert Path(str(journal) + ".lock").stat().st_mode & 0o777 == 0o640
     with pytest.raises(RuntimeError, match="Existing migration journal"):
         run()
     assert len(state.puts) == 2

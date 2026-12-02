@@ -4,11 +4,13 @@ import logging
 import os
 import sys
 
+from ghostfolio_ibkr_sync.activity_review import RUNTIME_UMASK
 from ghostfolio_ibkr_sync.app import main
 from ghostfolio_ibkr_sync.notify import NOTIFY_WORKER_FLAG, notify_worker
 
 
 def run() -> int:
+    os.umask(RUNTIME_UMASK)
     stdout = logging.StreamHandler(sys.stdout)
     stdout.addFilter(lambda record: record.levelno < logging.WARNING)
     stderr = logging.StreamHandler(sys.stderr)

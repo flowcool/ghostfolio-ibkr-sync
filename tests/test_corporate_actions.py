@@ -737,8 +737,31 @@ def test_persistence_live_missing_state_and_unsafe_directory_are_refused(tmp_pat
         open_store(str(tmp_path / "actions.yaml"), [], simulation=False)
     assert not (tmp_path / "actions.yaml").exists()
     tmp_path.chmod(0o755)
-    with pytest.raises(RuntimeError, match="private"):
+    with pytest.raises(RuntimeError, match="closed to others"):
         open_store(str(tmp_path / "actions.yaml"), [], simulation=True)
+
+
+def test_state_directory_accepts_group_read_and_creates_group_readable_evidence(tmp_path):
+    from ghostfolio_ibkr_sync.corporate_actions import close_store, open_store, retain_report
+
+    os_umask = __import__("os").umask(0o027)
+    try:
+        tmp_path.chmod(0o750)
+        path = tmp_path / "actions.yaml"
+        store = open_store(str(path), [], simulation=True)
+        try:
+            retain_report(store, report([action()]), "SOURCE", "QUERY", {})
+        finally:
+            close_store(store)
+    finally:
+        __import__("os").umask(os_umask)
+    modes = {item: item.stat().st_mode & 0o777 for item in tmp_path.rglob("*")}
+    assert modes[tmp_path / "actions.yaml.evidence"] == 0o750
+    assert all(mode == 0o640 for item, mode in modes.items() if item.is_file()), modes
+    for bad in (0o770, 0o705):
+        tmp_path.chmod(bad)
+        with pytest.raises(RuntimeError, match="closed to others"):
+            open_store(str(path), [], simulation=True)
 
 
 def test_retained_evidence_changed_bytes_refuse_without_replacing_state(tmp_path):

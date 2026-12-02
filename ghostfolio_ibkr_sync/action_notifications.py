@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, TypedDict
 
 from ghostfolio_ibkr_sync.activity_review import (
+    FILE_MODE,
     atomic_yaml,
     file_bytes,
     fingerprint,
@@ -107,7 +108,8 @@ def confirm_action_notification(plan: ActionNotificationPlan) -> bool:
         private_directory(path.parent)
         safe_path(path, plan["inputs"])
         safe_path(lock, plan["inputs"])
-        fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, FILE_MODE)
+        os.fchmod(fd, FILE_MODE)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if file_bytes(path) != plan["original"]:
             raise RuntimeError("Required-action delivery generation changed")

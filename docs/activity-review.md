@@ -89,7 +89,7 @@ and limits](releasing.md#activity-review-qualification).
 ## Configure persistent review
 
 Use a dedicated persistent directory. Create it before starting the service.
-Set owner `10001:10001`, directory mode `0700` and file mode `0600`.
+Set owner `10001:10001`, directory mode `0750` and file mode `0640`.
 The runtime user needs read/write access.
 Symlinks, hard links and overlap with mapping, source or evidence files are refused.
 

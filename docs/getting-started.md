@@ -70,7 +70,7 @@ sudo chown 10001:10001 mapping.yaml state/individual
 
 The image runs as `10001:10001`.
 Mapping uses mode `0600` and a read-only mount.
-State uses mode `0700` and a writable mount at `/state`.
+State uses mode `0750` and a writable mount at `/state`.
 Later mapping edits can need sudo.
 Only your operator user must own and read `.env`.
 Back up state, companion files and evidence together.
@@ -167,7 +167,7 @@ CRON_JOINT=5 6 * * *
 ```
 
 Use one verified Flex query and one Ghostfolio target per account.
-Prepare `state/joint`: mode `0700`, owner `10001:10001`.
+Prepare `state/joint`: mode `0750`, owner `10001:10001`.
 Never share state directories between services.
 Both services use the same `.env` `DRY_RUN` value.
 Schedules are staggered. Both root-level examples use the same mapping and state paths.

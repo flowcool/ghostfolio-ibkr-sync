@@ -287,7 +287,7 @@ CORPORATE_ACTION_STATE_FILE=/state/corporate-actions.yaml
 
 Keep CRON out of this file. Edit the mapping before setting its final ownership.
 Prepare `.env.run` with mode `0600`. The runtime user `10001:10001` must own and
-read the mapping file (mode `0600`) and own the state directory (mode `0700`):
+read the mapping file (mode `0600`) and own the state directory (mode `0750`):
 
 ```bash
 chmod 600 .env.run mapping.yaml
