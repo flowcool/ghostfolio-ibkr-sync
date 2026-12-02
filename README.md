@@ -1,177 +1,137 @@
-<p align="center">
-  <img src="docs/assets/hero.svg" alt="Ghostfolio IBKR Sync: controlled portfolio synchronization from Interactive Brokers to self-hosted Ghostfolio" width="100%">
-</p>
+# Ghostfolio IBKR Sync
 
-<p align="center">
-  <a href="https://github.com/flowcool/ghostfolio-ibkr-sync/releases"><img src="https://img.shields.io/github/v/release/flowcool/ghostfolio-ibkr-sync?display_name=tag&sort=semver" alt="Latest release"></a>
-  <a href="https://github.com/flowcool/ghostfolio-ibkr-sync/actions/workflows/docker-publish.yml"><img src="https://github.com/flowcool/ghostfolio-ibkr-sync/actions/workflows/docker-publish.yml/badge.svg" alt="Build and checks"></a>
-  <a href="https://github.com/flowcool/ghostfolio-ibkr-sync/security"><img src="https://img.shields.io/badge/security-CodeQL-2ea44f" alt="CodeQL analysis"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT%20NON--AI-5b6f8f" alt="MIT NON-AI License"></a>
-</p>
+**Sync your Interactive Brokers (IBKR) trades and dividends to self-hosted Ghostfolio with Docker Compose.**
 
-<p align="center"><strong>Your Interactive Brokers portfolio, kept current in self-hosted Ghostfolio.</strong><br>Preview imports. Add new activities. Review corrections or enable a bounded profile.</p>
-
-<p align="center"><a href="#quick-start">Quick start</a> · <a href="#what-it-does">What it does</a> · <a href="#safety-first">Safety</a> · <a href="docs/configuration.md">Configuration</a> · <a href="docs/troubleshooting.md">Troubleshooting</a> · <a href="https://github.com/flowcool/ghostfolio-ibkr-sync/releases">Releases</a></p>
-
-## What it does
-
-Import IBKR trades, dividends, withholding tax and base-currency cash into
-self-hosted [Ghostfolio](https://ghostfol.io). Run once or on a Docker schedule.
-Use one Ghostfolio target per IBKR account.
-
-## Key features
-
-- Preview imports before you enable writes.
-- Check identities, duplicates and holdings.
-- Run on amd64 or arm64. Receive optional Apprise notifications.
-- Review qualified one-to-one corrections, or enable a bounded reconciliation profile.
-- Explain amount differences with [source evidence](docs/activity-review.md#understand-amount-causes).
-
-### Deliberate boundaries
-
-Options and FX trades are excluded. Handle corporate actions and older history
-manually. Unsafe BUY/SELL stay blocked. See [limitations](#limitations).
+- **Skip manual imports.** Pull trades from IBKR Flex reports and check them against existing Ghostfolio activities.
+- **See dividends after tax.** Import paid dividends and record matched withholding tax as a fee.
+- **Preview before you import.** Simulation shows proposed changes without writing activities or cash to Ghostfolio.
+- **Run it on your schedule.** Use one container with built-in cron on amd64 or arm64.
 
 ## How it works
 
-Read Flex reports and Ghostfolio activities. Map securities and check imports.
-Simulation shows the proposed result. Live mode imports activities and updates
-cash separately. A cash update does not prove that all activities were imported.
+The connector fetches your Flex report, resolves tickers and checks for existing activities in the target account.
+When you enable writes, it adds eligible activities and updates base-currency cash separately.
 
 ## Quick start
 
-Using an AI assistant? Point it to [llms.txt](llms.txt).
+You need Docker Compose and a reachable [Ghostfolio](https://ghostfol.io) instance. Check [version compatibility](docs/upstreams.md#ghostfolio-compatibility-review).
+Create a target account in your IBKR base currency and get your [Ghostfolio Security Token](docs/configuration.md#choose-authentication).
+Get an IBKR Flex Web Service token and [configure one Flex query for the account](docs/ibkr-setup.md).
+Include Corporate Actions and the dividend fields from the checklist.
 
-Follow [First installation](docs/getting-started.md):
+**1. In a new folder, save this as `compose.yaml`.**
 
-1. Configure IBKR, Ghostfolio and mapping.
-2. Set the network and persistent state.
-3. Run simulation and review the result.
-4. Back up Ghostfolio. Enable imports, then scheduling.
+```yaml
+services:
+  ibkr-sync-individual:
+    image: ghcr.io/flowcool/ghostfolio-ibkr-sync:latest
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m,mode=1777"]
+    env_file: .env
+    environment:
+      MAPPING_FILE: /app/mapping.yaml
+      CORPORATE_ACTION_STATE_FILE: /state/corporate-actions.yaml
+    volumes:
+      - ./mapping.yaml:/app/mapping.yaml:ro
+      - ./state:/state
+    networks: [ghostfolio]
 
-You need Docker Compose, Git, Ghostfolio **2.248.0+**, IBKR Flex credentials,
-a Ghostfolio Security Token and a valid IANA `TZ`. Use one Flex query per account.
-See the [reviewed Ghostfolio versions](docs/upstreams.md#ghostfolio-compatibility-review).
-An API contract review does not replace connector image qualification.
+networks:
+  ghostfolio:
+    external: true
+    name: ${GHOST_DOCKER_NETWORK:-ghostfolio}
+```
 
-[compose.yaml](compose.yaml) runs one account.
-For two accounts, use [compose.multi-account.yaml](compose.multi-account.yaml).
-**Existing two-service installs must switch files before updating.**
-Follow the [migration steps](docs/getting-started.md#existing-two-service-installations).
-Keep the project name, ENV and state paths. Do not remove orphans without review.
+**2. Create the private files, then edit `.env` and replace the example values.**
 
-## Docker image
+```sh
+(
+  umask 077
+  cat > .env <<'ENV'
+IBKR_TOKEN=your-flex-token
+IBKR_ACCOUNT_IDS=U1234567
+IBKR_QUERY_IDS=123456
+GHOST_ACCESS_TOKEN=your-ghostfolio-security-token
+GHOST_DOCKER_NETWORK=ghostfolio
+GHOST_HOST=http://ghostfolio:3333
+GHOST_ACCOUNT_NAMES='IBKR Individual'
+TZ=Europe/Paris
+DRY_RUN=true
+CRON=
+ENV
+  printf '%s\n' 'symbol_mapping: {}' > mapping.yaml
+  mkdir state
+)
+sudo chown 10001:10001 mapping.yaml state
+```
 
-Use `ghcr.io/flowcool/ghostfolio-ibkr-sync:latest` for the stable image.
-Pin `@sha256:...` for controlled upgrades. RC tags use `vX.Y.Z-rc.N`.
-They never replace `:latest`.
+Use the existing network of your Ghostfolio stack and a host name or alias reachable on that network.
+Use HTTPS outside a trusted Docker network. Match `TZ` to the Ghostfolio server timezone.
+See the [mapping example](mapping.yaml.example) to map an ISIN to the correct Yahoo Finance ticker.
 
-Startup reports `ghostfolio-ibkr-sync version X.Y.Z — commit <12-character SHA>`.
-The build sets this metadata. An RC can report the target version before release.
-See [GitHub Releases](https://github.com/flowcool/ghostfolio-ibkr-sync/releases).
+**3. Run a simulation and review the result.**
 
-## Safety first
+```sh
+docker compose config --quiet &&
+docker compose run --rm -e DRY_RUN=true -e CRON= ibkr-sync-individual
+```
 
-- Back up before the first import and significant upgrades. Image rollback does not undo writes.
-- `DRY_RUN` defaults to simulation. Writes need an explicit false value and valid `TZ`.
-  Account, currency, mapping and evidence checks still apply.
-- Set connector `TZ` to the Ghostfolio server timezone. Trades keep their UTC
-  execution instant. Dividends keep the written payment day at 00:00 UTC.
-  Ghostfolio 3.96.0 displays dates in the browser timezone and values them in the
-  server timezone. A viewer or server west of UTC can see the previous day for
-  a 00:00Z dividend. See [date rules and limits](docs/configuration.md#date-rules-and-timezone-limits).
-- Simulation reads services and maintains local evidence. It sends no financial writes.
-- Keep `CORPORATE_ACTION_STATE_FILE` in a private persistent directory.
-  Initialize it in simulation. Review the inventory before live mode.
-  Missing state, bad permissions or active holds can cause exit 1 in simulation.
-- Imports never delete activities. Corrections need exact-image qualification and
-  manual `yes` or an explicit reconciliation profile.
-- Follow recovery after an uncertain write. Do not resend or delete state to clear a hold.
-- Keep logs and tokens private. Keep credentials outside Git.
-  Use `docker compose config --quiet` to avoid printing secrets.
+Check the target account, tickers, proposed trades, dividends, cash and any holds.
+Simulation can initialize local state. Check the [cycle result](docs/configuration.md#cycle-result) before you proceed.
 
-For blocked trades, read [corporate-action safety](docs/corporate-actions.md).
-For corrections, read [activity review](docs/activity-review.md).
-Review is opt-in. Reconciliation profiles default to `off`.
-Each run applies all eligible approved or profile-authorized corrections.
-There is no correction count cap. The minimum delay between confirmed corrections
-is 28 seconds. Each correction needs exact readback before the next correction.
-The first unresolved correction stops all later financial writes across accounts.
+**4. Back up Ghostfolio, resolve any holds, then import once.**
+
+```sh
+docker compose run --rm -e DRY_RUN=false -e CRON= ibkr-sync-individual
+```
+
+Verify the result in Ghostfolio and follow the [first-import checks](docs/configuration.md#after-your-first-import).
+To schedule future runs, set `DRY_RUN=false` and `CRON=0 6 * * *` in `.env`, then run `docker compose up -d`.
 
 ## Configuration
 
-- [IBKR Flex fields](docs/ibkr-setup.md)
-- [Authentication and ENV](docs/configuration.md)
-- [Mapping](docs/configuration.md#mapping-and-reconciliation)
-- [Troubleshooting](docs/troubleshooting.md)
-- [3.0 upgrade and rollback](docs/upgrading-to-3.0.md)
-- [2.2 upgrade and rollback](docs/upgrading-to-2.2.md)
-- [Maintenance](docs/maintenance.md) · [Older cleanup links](docs/cleanup.md)
+| Setting | What to set |
+| --- | --- |
+| `IBKR_TOKEN`, `IBKR_ACCOUNT_IDS`, `IBKR_QUERY_IDS` | Required Flex token, source account ID and query ID. |
+| `GHOST_ACCESS_TOKEN`, `GHOST_HOST` | Required Security Token and reachable Ghostfolio URL. |
+| `GHOST_ACCOUNT_NAMES` | Exact target account name. Defaults to the IBKR account ID. |
+| `TZ` | IANA timezone. Missing or invalid values force simulation. |
+| `DRY_RUN` | Defaults to simulation. Set `false` to enable writes. |
+| `CRON` | Empty runs once. Set five numeric schedule fields for recurring runs. |
 
-### Essential settings
+[Full configuration](docs/configuration.md#configuration-reference) · [Repository Compose file](compose.yaml) and [installation guide](docs/getting-started.md) · [Multiple accounts](docs/getting-started.md#multiple-accounts) · [AI assistant setup](llms.txt)
 
-Use [.env.example](.env.example) for Compose.
-See the [ENV reference](docs/configuration.md#configuration-reference) for all settings.
-Standalone Docker uses a [separate ENV file](docs/configuration.md#single-account-one-off-run).
+## Safety first
 
-## Operational results
-
-`Cycle result` reports success, required action or failure.
-Configured notifications group required actions by reason and count, including simulation.
-They notify on a group change and remind after seven days. Failures notify every run.
-Clean success sends no heartbeat.
-
-Check imports, cash, holds and delivery separately.
-`sent` confirms transport success, not device receipt.
-See [required actions](docs/configuration.md#user-action-required),
-[delivery](docs/configuration.md#notification-result) and
-[cycle results](docs/configuration.md#cycle-result).
-
-## Corporate-action safety
-
-Include Corporate Actions in Flex, even when empty.
-The [guide](docs/corporate-actions.md) covers holds, state loss and evidence retention.
-Ordinary reports rotate after 30 days. Required safety evidence stays retained.
-Report windows cannot prove lifetime history. Manual acknowledgment cannot release a hold.
-
-### Official effective-date evidence
-
-Follow the [dated-evidence procedure](docs/corporate-actions.md#official-effective-date-evidence).
-A date supplies evidence. It does not approve a financial write.
-
-### Native splits, notifications and recovery
-
-See [native evidence and recovery](docs/corporate-actions.md#native-splits-notifications-and-recovery).
-Native split evidence needs qualified Ghostfolio **3.91.0+**.
-This does not authorize split writes or historical conversion.
+- Sync never deletes activities. Optional [activity review](docs/activity-review.md) can correct eligible records after approval or under an explicit profile.
+- Keep `.env`, logs and persistent state private. The container runs as UID/GID `10001:10001`. It creates state files with mode `0640` and evidence directories with mode `0750`.
+- Stop the scheduled service before a manual run. Use one process per target account.
+- If a write result is uncertain, stop and follow [troubleshooting](docs/troubleshooting.md) before retrying. Keep your state and journals.
+- Back up Ghostfolio before upgrades. An image rollback does not undo imports.
 
 ## Limitations
 
-- Flex covers at most 365 days. Reports update daily.
-  Add older positions before newer sells need them.
-- No options, FX trades or automatic corporate-action treatment.
-- Account currencies must match. Cash is not converted.
-- Holdings checks use net quantities, not chronological balances.
-  A successful buy can remain after a later failure.
-- No concurrent runs against one target account.
-- Yahoo prices and metadata can be delayed or incomplete.
+- Flex covers up to 365 days. Add older positions before importing sells that need them.
+- Options and FX trades are skipped. [Corporate actions](docs/corporate-actions.md) can hold trades for review.
+- Cash is updated in the account's base currency. The connector does not convert it.
 
-Read the [full limits](docs/configuration.md#limitations) before recovery.
+[Full limitations](docs/configuration.md#limitations) · [Date rules](docs/configuration.md#date-rules-and-timezone-limits) · [Maintenance](docs/maintenance.md) · [Cleanup](docs/cleanup.md)
 
-## Releases and project status
+## Docker image
 
-[GitHub Releases](https://github.com/flowcool/ghostfolio-ibkr-sync/releases) contains
-release history and artifacts. [Changelog](CHANGELOG.md) links there too.
+The `:latest` tag tracks the stable release. Find the running version and commit in the startup log.
+See the [upgrade and rollback guide](docs/upgrading-to-3.0.md) or the [2.2 upgrade notes](docs/upgrading-to-2.2.md).
+
+[Releases](https://github.com/flowcool/ghostfolio-ibkr-sync/releases) · [Build checks](https://github.com/flowcool/ghostfolio-ibkr-sync/actions/workflows/docker-publish.yml) · [Discussions](https://github.com/flowcool/ghostfolio-ibkr-sync/discussions) · [Issues](https://github.com/flowcool/ghostfolio-ibkr-sync/issues) · [Security](https://github.com/flowcool/ghostfolio-ibkr-sync/security)
 
 ## Development and contribution
 
-See [Contributing](CONTRIBUTING.md) for development, architecture and releases.
-Docker is the supported runtime.
-The connector project owns code, specifications, lab tests, PRs and qualified
-releases. Infra owns managed production deployment, image pins and schedules.
-See the [contribution boundaries and lab gates](CONTRIBUTING.md#scope-and-lab-gates).
-Local development requires Python 3.14+ with the pinned packages
-(CI and the container use Python 3.14).
+See [Contributing](CONTRIBUTING.md) and its [lab gates](CONTRIBUTING.md#scope-and-lab-gates).
+Local development requires Python 3.14+ with the pinned packages (CI and the container use Python 3.14).
 
 ## Credits and license
 
