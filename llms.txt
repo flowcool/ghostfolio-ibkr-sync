@@ -52,7 +52,7 @@ sudo chown 10001:10001 mapping.yaml state/individual
 docker compose config --quiet
 ```
 
-The image runs as `10001:10001`. Mapping stays read-only, mode `0600`; state stays writable, mode `0700`, at `/state`.
+The image runs as `10001:10001`. Mapping stays read-only, mode `0600`; state stays writable, mode `0750`, at `/state`.
 For an existing installation, stop the scheduled service before a manual run:
 
 ```bash

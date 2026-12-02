@@ -100,8 +100,8 @@ def test_v2_partial_recovery_preview_exact_missing_private_deterministic(case):
     assert manifest["preserved"] == [{"id": "accepted-1", "comment": case["payloads"][0]["comment"],
         "fingerprint": digest(canonical_json(exact_json(original[1])["activities"][0]))}]
     assert [p.read_bytes() for p in paths[:3]] == original
-    assert (case["root"] / "first").stat().st_mode & 0o777 == 0o700
-    assert all(p.stat().st_mode & 0o777 == 0o600 for p in (case["root"] / "first").iterdir())
+    assert (case["root"] / "first").stat().st_mode & 0o777 == 0o750
+    assert all(p.stat().st_mode & 0o777 == 0o640 for p in (case["root"] / "first").iterdir())
     assert (case["root"] / "first/manifest.sha256").read_text().strip() == first
 
 
@@ -353,7 +353,7 @@ def submission(case, monkeypatch, request):
         state = yaml.safe_load(journal.read_text())
         assert state["status"] == "unknown"
         assert state["payloads"] == kwargs["json"]["activities"] == case["payloads"][1:]
-        assert journal.stat().st_mode & 0o777 == 0o600
+        assert journal.stat().st_mode & 0o777 == 0o640
         return response({"activities": after["activities"][1:]}, 201)
 
     post = Mock(side_effect=dispatch)

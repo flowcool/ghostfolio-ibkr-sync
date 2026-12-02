@@ -411,7 +411,7 @@ def test_compact_review_private_evidence_decision_and_missing_state(tmp_path):
     loaded = review.load_review(path)
     assert next(iter(loaded["proposals"].values()))["approve"] == "yes"
     evidence = path.with_name(path.name + ".state.yaml")
-    assert evidence.stat().st_mode & 0o777 == 0o600
+    assert evidence.stat().st_mode & 0o777 == 0o640
     evidence.rename(path.with_name("retained-state.yaml"))
     with pytest.raises(RuntimeError, match="state"):
         review.open_review(str(path), [])

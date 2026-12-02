@@ -34,7 +34,7 @@ def write_journal(path, journal, create=False):
     """Persist each transition before HTTP; never truncate the last durable state."""
     data = yaml.safe_dump(journal, sort_keys=False, allow_unicode=True).encode()
     if create:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()
@@ -42,6 +42,7 @@ def write_journal(path, journal, create=False):
     else:
         fd, temporary = tempfile.mkstemp(prefix=".cleanup-journal-", dir=path.parent)
         try:
+            os.fchmod(fd, 0o640)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(data)
                 stream.flush()
@@ -61,7 +62,7 @@ def lock_journal(path):
     """A stable companion inode protects atomic journal replacements."""
     if path.is_symlink():
         raise RuntimeError("Symlink journal refused")
-    fd = os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fd = os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o640)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -212,8 +213,8 @@ def resume_cleanup(tool, config, journal_path, apply=False):
     path = Path(journal_path)
     lock = lock_journal(path)
     try:
-        if path.stat().st_mode & 0o077:
-            raise RuntimeError("Cleanup journal must have private permissions (chmod 600)")
+        if path.stat().st_mode & 0o027:
+            raise RuntimeError("Cleanup journal must not be group-writable or accessible to others (chmod 640)")
         try:
             journal = yaml.safe_load(path.read_text())
         except (OSError, yaml.YAMLError) as exc:

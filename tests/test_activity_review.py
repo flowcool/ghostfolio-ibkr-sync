@@ -38,7 +38,7 @@ def test_review_config_private_file_literal_yes_and_edit_detection(tmp_path):
     try:
         assert not path.exists()
         review.publish_review(state, {"version": 1, "proposals": {}})
-        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.stat().st_mode & 0o777 == 0o640
         path.write_text("# operator edit\nversion: 1\nproposals: {}\n")
         with pytest.raises(RuntimeError, match="changed"):
             review.publish_review(state, {"version": 1, "proposals": {}})
@@ -46,6 +46,28 @@ def test_review_config_private_file_literal_yes_and_edit_detection(tmp_path):
         review.close_review(state)
     assert review.read_yaml(b"approve: yes")["approve"] == "yes"
     assert review.read_yaml(b"approve: true")["approve"] is True
+
+
+def test_review_files_accept_group_read_and_refuse_group_write_or_other_access(tmp_path):
+    path = tmp_path / "review.yaml"
+    path.write_text("version: 1\nproposals: {}\n")
+    path.chmod(0o640)
+    review.safe_path(path, [])
+    for mode in (0o660, 0o604, 0o644, 0o670):
+        path.chmod(mode)
+        with pytest.raises(RuntimeError):
+            review.safe_path(path, [])
+
+
+def test_review_atomic_write_and_lock_are_group_readable(tmp_path):
+    path = tmp_path / "review.yaml"
+    review.atomic_yaml(path, {"version": 1, "proposals": {}})
+    assert path.stat().st_mode & 0o777 == 0o640
+    state = review.open_review(str(path), [])
+    try:
+        assert Path(str(path) + ".lock").stat().st_mode & 0o777 == 0o640
+    finally:
+        review.close_review(state)
 
 
 @pytest.mark.parametrize("kind", ["symlink", "hardlink", "permissions", "parent"])
@@ -1984,6 +2006,7 @@ def test_effective_currency_persistence_real_v400_reader(tmp_path, monkeypatch):
     # A schema-1 empty view avoids coupling this proof to derived generations.
     path = tmp_path / "rollback.yaml"
     path.write_bytes(review.atomic_yaml(path, {"version": 1, "proposals": {}}))
+    path.chmod(0o600)  # pre-4.4 images refuse group-readable files; rollback needs chmod 600
     script = """
 import builtins, json, sys
 # v4.0.0 predates deferred annotations and refers to its type-only
@@ -2010,6 +2033,7 @@ except RuntimeError as exc:
         journal["version"] = version
         target = Path(str(path) + ".journal.yaml")
         target.write_bytes(review.atomic_yaml(target, journal))
+        target.chmod(0o600)
         before = target.read_bytes()
         result = subprocess.run([sys.executable, "-c", script, str(path)], cwd=old,
                                 env=environment, capture_output=True, text=True, timeout=30)

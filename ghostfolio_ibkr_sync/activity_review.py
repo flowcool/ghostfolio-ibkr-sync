@@ -128,9 +128,9 @@ def safe_path(path: Path, inputs: Sequence[Path]) -> None:
     if path.exists():
         info = path.stat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1
+                or info.st_mode & GROUP_OTHER_DENY or info.st_nlink != 1
                 or not info.st_mode & 0o400 or not info.st_mode & 0o200):
-            raise RuntimeError("Review files require private readable writable regular files")
+            raise RuntimeError("Review files require owner readable writable regular files, group read at most, no other access")
     for source in inputs:
         if path.resolve() == source.resolve() or (
                 path.exists() and source.exists() and os.path.samefile(path, source)):
@@ -149,6 +149,11 @@ def validate_document(document: dict[str, Any], collection: str) -> None:
            for key, row in document[collection].items()):
         raise RuntimeError("Invalid keyed review records")
 
+
+DIR_MODE = 0o750
+FILE_MODE = 0o640
+GROUP_OTHER_DENY = 0o027
+RUNTIME_UMASK = 0o027
 
 SECTIONS = ("reference_updates", "activity_corrections")
 
@@ -295,7 +300,8 @@ def open_review(filename: str, input_files: Sequence[str], *, rebuild: bool = Fa
     inputs = [Path(item).absolute() for item in input_files]
     for target in (path, state_path, journal_path, lock_path):
         safe_path(target, inputs)
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, FILE_MODE)
+    os.fchmod(fd, FILE_MODE)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         original, journal_original = file_bytes(path), file_bytes(journal_path)
@@ -346,6 +352,7 @@ def assert_unchanged(state: ReviewState) -> None:
 def atomic_bytes(path: Path, data: bytes) -> bytes:
     fd, temporary = tempfile.mkstemp(prefix=".activity-review-", dir=path.parent)
     try:
+        os.fchmod(fd, FILE_MODE)
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
             stream.flush()

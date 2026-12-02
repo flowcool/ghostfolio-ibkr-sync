@@ -123,14 +123,10 @@ def test_repeated_scheduled_starts_keep_unique_crontabs(run_entrypoint):
     assert calls.read_text().splitlines() == ['test', 'run', 'test', 'run']
 
 
-def test_private_crontab_umask_is_not_inherited_by_scheduler(run_entrypoint):
-    baseline = subprocess.run(
-        ['/bin/bash', '-c', 'umask'], capture_output=True, text=True, timeout=5,
-        env={'PATH': '/usr/bin:/bin'},
-    )
+def test_scheduler_runs_with_group_readable_umask_and_private_crontab(run_entrypoint):
     result, crontab, calls = run_entrypoint('0 6 * * *')
-    assert result.returncode == baseline.returncode == 0
-    assert (crontab.parent / 'runtime-umask').read_text() == baseline.stdout
+    assert result.returncode == 0
+    assert (crontab.parent / 'runtime-umask').read_text().strip() == '0027'
     assert crontab.stat().st_mode & 0o777 == 0o600
 
 

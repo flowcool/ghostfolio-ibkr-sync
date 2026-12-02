@@ -3,7 +3,7 @@
 ## Resolve a blocked trade
 
 1. Read the hold reason in the private log. Check the named account, event and file.
-2. If state is missing or unwritable, check the `/state` mount, owner `10001:10001` and directory mode `0700`.
+2. If state is missing or unwritable, check the `/state` mount, owner `10001:10001` and directory mode `0750`.
    For first setup, follow [persistent state](getting-started.md#prepare-private-persistent-state).
    After state loss, preserve surviving evidence and use [recovery](#native-splits-notifications-and-recovery).
 3. If event evidence is missing, check the Flex Corporate Actions section and retained reports.
@@ -36,7 +36,7 @@ Other accounts and independent cash keep their guards.
 An uncertain financial write still blocks the whole account.
 
 Set `CORPORATE_ACTION_STATE_FILE` in a persistent directory owned by the container user.
-Use mode `0700` for the directory and `0600` for files.
+Use mode `0750` for the directory and `0640` for files (group read lets a backup group read them; the runtime umask is `027`).
 Mount the directory, not one file. Keep it private and back it up with input evidence.
 
 The companion `.evidence/` directory stores complete, immutable reports.
