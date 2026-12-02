@@ -69,7 +69,7 @@ def test_v2_action_conflict_saved_context_matrix(monkeypatch, caplog, changes, e
     row = destination(**{"comment": "IBKR#v2#U1:DIVIDEND:OLD", **changes})
     ids, comments, pos = read(monkeypatch, [row], dry=dry)
     assert not pos["dividend_dates"]
-    assert not pos.get("dividend_evidence")
+    assert len(pos.get("dividend_evidence", [])) == int(dry)
     world = World(monkeypatch, report(divs=div_xml()))
     assert world.run(ids=ids, comments=comments, pos=pos)[1] is expected_ok
     assert len(world.activities) == expected_count

@@ -110,7 +110,7 @@ def test_versioned_identity_reader_builds_global_source_account_index(monkeypatc
         ("U1", trade_comment), ("U2", dividend_comment),
     }
     assert pos["dividend_dates"][("same-destination", "KO")] == []
-    assert pos["dividend_evidence"] == []
+    assert [item["activity"]["comment"] for item in pos["dividend_evidence"]] == [dividend_comment]
 
 
 def test_count_mismatch_refuses_to_sync(monkeypatch):

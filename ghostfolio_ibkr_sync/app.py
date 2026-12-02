@@ -866,9 +866,11 @@ def _run_configured_sync(config: dict[str, Any], outcome: RunOutcome) -> int:
         else:
             record_failure(outcome, "ghost_startup", "activities_unavailable")
         return 1
+    dividend_count = (len(positions["dividend_evidence"]) if "dividend_evidence" in positions
+                      else len(existing_dividend_comments))
     log.info("Found %d existing trade activities, %d existing dividend activities and "
              "%d versioned identities in Ghostfolio",
-             len(existing_trade_ids), len(existing_dividend_comments),
+             len(existing_trade_ids), dividend_count,
              len(positions.get("versioned_identities", set())))
 
     # Reparse retained bytes and reconcile before review can dispatch any PUT.

@@ -323,6 +323,14 @@ The report SHALL distinguish coherent single/component sets, probable repeated r
 
 A complete representation SHALL cover one whole source payment group as a single activity or cover every independently identified source component exactly once as a component set. Only identity/coverage-proven partitions SHALL be evaluated; amount equality SHALL NOT establish completeness and arbitrary subset search SHALL NOT be used. A complete representation with quantity/gross/fee disagreement SHALL retain its discrepancies; coherent SHALL require exact agreement on all supported quantities, gross and fee. Two or more distinct complete representations of the same source group SHALL be probable repetition even with discrepancies; incomplete or unproven partitions SHALL remain uncertain. Assignment SHALL be globally unique across source groups: no destination activity SHALL certify two groups. Contested ownership SHALL leave all affected comparisons uncertain, independent of processing order.
 
+The DRY_RUN report SHALL count every dividend row returned by the existing activity read. If no legacy comment claims the source group, it SHALL match versioned DIVIDEND comments by source account and action ID within the destination account. The security and local date checks SHALL pass, with the existing allowance for an unavailable ISIN. Every net-positive source action SHALL match exactly one destination row. A group with no claim SHALL stay possibly missing. Partial or repeated claims SHALL stay to check.
+
+For a versioned group spread across multiple destination rows, the report SHALL compare exact gross and fee totals in the common currency. It SHALL apply the fee clamp to each action before summing the fees. If the total differs from the group-level fee clamp, it SHALL show both. It SHALL show an equal split as information. A total that differs SHALL stay to check. The total comparison SHALL NOT establish component quantity or authorize a write.
+
+#### Scenario: Versioned dividend report
+- **WHEN** `python -m pytest -q tests/test_dividend_diagnostics.py -k 'versioned_dividend_report or versioned_identity_reader'` compares versioned dividends with synthetic Flex and Ghostfolio evidence
+- **THEN** the report matches exact dividends and equivalent GBP/GBp amounts, lists equal splits as information, and keeps missing actions, partial coverage and differing totals visible. Versioned dividends stay out of import proximity matching.
+
 #### Scenario: Payment representations
 - **WHEN** synthetic inputs cover ordinary/bonus, split PIL, whole-payment versus component sets, repeated sets with monetary discrepancies, incomplete partitions, disputed cross-group ownership, fractional quantities, sub-float decimal differences, signed tax/refunds, null activity currency, GBP/GBp denomination differences and unsupported currency context
 - **THEN** components remain distinct from repetition; complete-but-discrepant representations are not coherent; disputed ownership stays uncertain in either processing order; currency provenance, quantity differences, signed exact monetary deltas and raw tax/refund evidence are reported independently.
@@ -667,7 +675,7 @@ Legacy exact comments SHALL win. Otherwise, complete v2 coverage SHALL mark the 
 
 #### Scenario: Historical generations and conservative precedence
 - **WHEN** `.venv/bin/python -m pytest -q tests -k v2_generation_dedup` covers `IBKR#<tradeID>`, resolved-symbol/raw-symbol/ISIN `dividend#<key>#<date>`, mixed v2 rows, inactive markers, destination moves and overlapping windows
-- **THEN** legacy-global trade IDs still suppress matching IDs globally; account-local exact historical dividend comments win before action coverage; full v2 coverage skips globally by source account; partial coverage blocks the whole group; v2 dividends never enter proximity or historical diagnostics.
+- **THEN** legacy-global trade IDs still suppress matching IDs globally; account-local exact historical dividend comments win before action coverage; full v2 coverage skips globally by source account; partial coverage blocks the whole group; v2 dividends never enter import proximity matching.
 
 Legacy precedence SHALL NOT certify event completeness. It can still suppress a later distinct event in the same historical security/day group. Preview SHALL report this limitation; no automatic backfill, repair, filling of partial coverage or ownership inference from equal amounts is authorized.
 
