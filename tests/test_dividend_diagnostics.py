@@ -72,16 +72,81 @@ def test_historical_diagnostic_coherent_reader_preserves_tuple_and_indexes(monke
     assert len(dry[2]["dividend_evidence"]) == 1
 
 
-def test_versioned_identity_reader_excludes_dividends_from_history_and_proximity(monkeypatch):
-    row = destination(comment="IBKR#v2#U1:DIVIDEND:OTHER")
+def test_versioned_identity_reader_retains_dividends_for_report_only(monkeypatch):
+    row = destination(comment="IBKR#v2#U1:DIVIDEND:A1\n\nRetained note")
     _, comments, positions = read(monkeypatch, [row])
     assert comments == set()
-    assert positions["dividend_evidence"] == []
     assert dict(positions["dividend_dates"]) == {}
+    assert "dividend_evidence" not in read(monkeypatch, [row], dry=False)[2]
 
     source = ibkr.parse_cash_dividends(report(divs=div_xml()))
     findings = diagnostics.historical_dividend_comparison(source, ACC, {}, positions)
-    assert len(findings) == 1 and findings[0]["category"] == "absent"
+    assert len(findings) == 1
+    assert findings[0]["activity_ids"] == ["dividend-1"]
+    assert findings[0]["category"] == "coherent_single"
+
+
+@pytest.mark.parametrize("comment,account", [
+    ("IBKR#v2#U1:DIVIDEND:OTHER", ACC),
+    ("IBKR#v2#U2:DIVIDEND:A1", ACC),
+    ("IBKR#v2#U1:DIVIDEND:A1", "other-destination"),
+], ids=["other-action", "other-source-account", "other-destination-account"])
+def test_versioned_dividend_report_flags_missing_action(monkeypatch, comment, account):
+    row = destination(comment=comment, accountId=account)
+    findings = comparison(monkeypatch, [row])
+    assert findings[0]["activity_ids"] == []
+    assert findings[0]["readable"]["label"] == "possibly missing in Ghostfolio"
+    assert findings[0]["readable"]["class"] == "to_check"
+    assert "proximity" not in findings[0]
+
+
+def test_versioned_dividend_report_normalizes_pence_gross_and_fee(monkeypatch):
+    payment = div_xml(amount="7.37").replace('currency="USD"', 'currency="GBP"')
+    tax = payment.replace('type="Dividends"', 'type="Withholding Tax"').replace('amount="7.37"', 'amount="-1.47"')
+    row = destination(comment="IBKR#v2#U1:DIVIDEND:A1", currency="GBp", unitPrice=7.37, fee=147)
+    findings = comparison(monkeypatch, [row], report(divs=payment + tax))
+    assert findings[0]["category"] == "coherent_single"
+    assert findings[0]["source_currency"] == "GBP"
+    assert findings[0]["gross_delta"] == findings[0]["fee_delta"] == 0
+
+
+@pytest.mark.parametrize("scenario, expected, to_check", [
+    ("equal", "total equal to IBKR, split over 2 rows", 0),
+    ("fee-differs", "amount difference", 1),
+    ("other-date", "uncertain", 1),
+    ("mixed-source-currencies", "uncertain", 1),
+    ("partial", "uncertain", 1),
+])
+def test_versioned_dividend_report_split_totals(monkeypatch, scenario, expected, to_check):
+    first = div_xml(amount="1500").replace('currency="USD"', 'currency="JPY"')
+    second = first.replace('amount="1500"', 'amount="3000"').replace('actionID="A1"', 'actionID="A2"')
+    tax = first.replace('type="Dividends"', 'type="Withholding Tax"').replace('amount="1500"', 'amount="-689"')
+    rows = [
+        destination(comment="IBKR#v2#U1:DIVIDEND:A1", currency="JPY", unitPrice=15, fee=230),
+        destination(id="dividend-2", comment="IBKR#v2#U1:DIVIDEND:A2",
+                    currency="JPY", unitPrice=30, fee=459),
+    ]
+    if scenario == "fee-differs":
+        rows[1]["fee"] = 458
+    elif scenario == "other-date":
+        rows[1]["date"] = "2026-07-16T00:00:00Z"
+    elif scenario == "mixed-source-currencies":
+        second = second.replace('currency="JPY"', 'currency="USD"')
+    elif scenario == "partial":
+        # Two destination amounts still sum to source gross and fee, but one action is missing.
+        second = (second.replace('amount="3000"', 'amount="2800"')
+                  + second.replace('amount="3000"', 'amount="200"').replace('actionID="A2"', 'actionID="A3"'))
+    findings = comparison(monkeypatch, rows, report(divs=first + second + tax))
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding["activity_ids"] == [row["id"] for row in rows]
+    assert finding["readable"]["label"] == expected
+    counts = diagnostics.log_historical_dividend_comparison(findings, ACC)
+    assert counts == {"to_check": to_check, "informational": 1 - to_check, "noise": 0}
+    if scenario == "equal":
+        block = diagnostics.format_historical_dividend_finding(finding, ACC)
+        assert "Difference (Ghostfolio minus IBKR): gross +0 JPY, fee +0 JPY" in block
+        assert "Action: No action needed." in block
 
 
 def test_v2_generation_dedup_raw_historical_comment_remains_visible_with_mapping(monkeypatch):

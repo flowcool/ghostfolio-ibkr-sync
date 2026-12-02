@@ -393,15 +393,14 @@ def index_existing_activities(data: dict[str, Any], *, dry_run: bool = False,
                 dividend_context(profile, order.get("date")))
 
         active = activity_is_active(order)
-        if (dry_run and order.get("type") == "DIVIDEND"
-                and not is_versioned_dividend):
+        if dry_run and order.get("type") == "DIVIDEND":
             raw = exact_rows[index] if exact_available else None
             exact = (isinstance(raw, dict)
                      and all(raw.get(key) == order.get(key)
                              for key in ("id", "type", "accountId", "comment", "date")))
             positions["dividend_evidence"].append({
                 "activity": raw if exact else order, "exact_json": exact,
-                "active": active, "index": index})
+                "active": active, "index": index, "versioned_identity": versioned_identity})
         if order.get("type") in ("BUY", "SELL", "DIVIDEND"):
             source = profile.get("dataSource")
             if not isinstance(source, str) or not source.strip():

@@ -324,6 +324,19 @@ def test_main_all_accounts_clean_exits_zero_and_uses_ids_as_names_without_accoun
     assert any("No GHOST_ACCOUNT_NAMES" in r.message for r in caplog.records)
 
 
+def test_versioned_dividend_report_counts_destination_rows(env, caplog):
+    env.setenv("DRY_RUN", "1")
+    rows = [
+        destination(),
+        destination(id="v2-dividend", comment="IBKR#v2#U1:DIVIDEND:A2"),
+        destination(id="v2-trade", type="BUY", comment="IBKR#v2#U1:TRADE:T1"),
+    ]
+    stub_main(env, {"U1": ({}, True), "U2": ({}, True)}, existing=read(env, rows))
+    caplog.set_level(logging.INFO)
+    assert app.main() == 0
+    assert "Found 0 existing trade activities, 2 existing dividend activities and 2 versioned identities" in caplog.text
+
+
 def test_main_failed_account_exits_one_but_still_processes_the_others(env, caplog):
     calls = stub_main(env, {"U1": ({}, False), "U2": ({}, True)})
     assert app.main() == 1

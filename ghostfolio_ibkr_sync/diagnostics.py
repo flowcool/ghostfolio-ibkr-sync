@@ -39,6 +39,7 @@ from ghostfolio_ibkr_sync.sync import (
     _historical_currency,
     _historical_minor_unit,
     _proximity_amounts,
+    dividend_positive_actions,
     dividend_structured_quantity,
     resolve_symbol,
 )
@@ -314,15 +315,23 @@ def historical_dividend_findings(dividends: Sequence[DividendGroup], account_id:
                                  existing_dividend_comments: Collection[tuple[str, str]] = ()) -> list[Finding]:
     """Compare retained history conservatively, independently of import selection.
 
-    A canonical comment proves group identity only with matching security/date.
-    It cannot partition several activities into ordinary/bonus or PIL components.
-    Never use matching amounts to manufacture that missing component identity.
+    Legacy comments and versioned action IDs require consistent security and dates.
+    For a versioned split, compare the money across all covered actions.
+    Legacy component comparisons require independently identified partitions.
     existing_dividend_comments is the unmutated set import selection reads.
     """
     findings = []
     evidence = [item for item in positions.get("dividend_evidence", [])
-                if item["activity"].get("accountId") == account_id
-                and not (item["activity"].get("comment") or "").startswith("IBKR#v")]
+                if item["activity"].get("accountId") == account_id]
+    legacy_evidence = []
+    versioned_evidence: defaultdict[tuple[str, str], list[Evidence]] = defaultdict(list)
+    for item in evidence:
+        identity = item.get("versioned_identity")
+        if identity is None:
+            legacy_evidence.append(item)
+        else:
+            source_account, _, action_id = identity
+            versioned_evidence[(source_account, action_id)].append(item)
     # Resolve all claims first. Neither input order nor repeated IDs may allow
     # one destination activity to certify several source groups.
     owners = defaultdict(set)
@@ -336,15 +345,23 @@ def historical_dividend_findings(dividends: Sequence[DividendGroup], account_id:
         claim_comments.add(f"dividend#{dividend['symbol']}#{dividend['date']}")
         if symbol:
             claim_comments.add(f"dividend#{symbol}#{dividend['date']}")
-        candidates = [item for item in evidence
+        candidates = [item for item in legacy_evidence
                       if item["activity"].get("comment") in claim_comments]
-        groups.append((dividend, reference, symbol, candidates))
+        actions = dividend_positive_actions(dividend) if not candidates else None
+        missing_actions = False
+        if actions:
+            matched_actions = actions & versioned_evidence.keys()
+            candidates = [item for action in sorted(matched_actions) for item in versioned_evidence[action]]
+            missing_actions = matched_actions != actions
+        groups.append((dividend, reference, symbol, candidates, missing_actions))
         for item in candidates:
             owners[item["activity"].get("id")].add(group_index)
     claimed: set[int] = set()
-    for dividend, reference, symbol, candidates in groups:
+    for dividend, reference, symbol, candidates, missing_actions in groups:
+        versioned = bool(candidates and candidates[0].get("versioned_identity"))
         finding = {"source": reference, "activity_ids": [item["activity"].get("id") for item in candidates],
                    "category": "uncertain", "reason": "destination identity not proven",
+                   "versioned": versioned,
                    "security": {"symbol": symbol, "isin": dividend["isin"] or None},
                    "source_date": dividend["date"], **_historical_source_values(dividend)}
         findings.append(finding)
@@ -358,10 +375,10 @@ def historical_dividend_findings(dividends: Sequence[DividendGroup], account_id:
                 finding["historical_comment"] = [
                     {**_historical_destination(item), "comment": item["activity"].get("comment"),
                      "active": item["active"]}
-                    for item in evidence if item["activity"].get("comment") in comments]
+                    for item in legacy_evidence if item["activity"].get("comment") in comments]
                 finding["reason"] += "; skipped by historical comment (non-certifying)"
                 continue
-            proximity = _historical_proximity(positions, account_id, evidence, symbol, dividend)
+            proximity = _historical_proximity(positions, account_id, legacy_evidence, symbol, dividend)
             if proximity:
                 finding["proximity"] = proximity
                 finding["reason"] += "; skipped by proximity (non-certifying)"
@@ -376,25 +393,42 @@ def historical_dividend_findings(dividends: Sequence[DividendGroup], account_id:
         if len({item["activity"].get("id") for item in candidates}) != len(candidates):
             finding["reason"] = "duplicate destination activity identity"
             continue
-        valid = not any(check["status"] == "fail" for check in checks)
+        valid = not any(
+            check["status"] == "fail"
+            or (versioned and check["check"] == "date" and check["status"] != "pass")
+            for check in checks
+        )
         if not valid:
             finding["reason"] = "inactive, unsupported or conflicting security/date identity"
             continue
-        if not dividend_input_compatible([dividend], quiet=True):
-            finding["reason"] = "incompatible source quantity schema"
+        if missing_actions:
+            finding["reason"] = "incomplete versioned dividend action coverage"
             continue
-        quantity = dividend_structured_quantity(dividend, quiet=True)
-        if quantity is None:
-            finding["reason"] = "missing or conflicting source quantity evidence"
+        versioned_split = versioned and len(candidates) > 1
+        if versioned_split and any(row.get("currency") != dividend["currency"]
+                                   for row in dividend.get("cash_rows", [])):
+            finding["reason"] = "conflicting source cash currencies"
+            for field in ("source_quantity", "source_gross", "source_fee", "source_currency"):
+                finding.pop(field, None)
             continue
+        quantity = None
         keys = DIVIDEND_PAYMENT_KEYS
-        components = defaultdict(list)
-        for row in dividend["payments"]:
-            components[tuple(row.get(key, "") for key in keys)].append(row)
-        representations, reason = _historical_representations(candidates, components)
-        if reason:
-            finding["reason"] = reason
-            continue
+        components: defaultdict[tuple[str, ...], list[dict[str, str]]] = defaultdict(list)
+        representations: list[list[Evidence]] = []
+        if not versioned_split:
+            if not dividend_input_compatible([dividend], quiet=True):
+                finding["reason"] = "incompatible source quantity schema"
+                continue
+            quantity = dividend_structured_quantity(dividend, quiet=True)
+            if quantity is None:
+                finding["reason"] = "missing or conflicting source quantity evidence"
+                continue
+            for row in dividend["payments"]:
+                components[tuple(row.get(key, "") for key in keys)].append(row)
+            representations, reason = _historical_representations(candidates, components)
+            if reason:
+                finding["reason"] = reason
+                continue
         currency_reason = _historical_currency_reason(dividend, candidates)
         if currency_reason:
             finding["reason"] = currency_reason
@@ -420,14 +454,27 @@ def historical_dividend_findings(dividends: Sequence[DividendGroup], account_id:
             finding["reason"] = "missing or invalid source money evidence"
             continue
         with localcontext() as context:
-            numbers = [gross, tax, quantity] + [value[field] for value in decoded.values()
-                                               for field in ("gross", "fee", "quantity")]
+            numbers = [gross, tax] + [value[field] for value in decoded.values()
+                                     for field in ("gross", "fee", "quantity")]
+            if quantity is not None:
+                numbers.append(quantity)
             context.prec = max(28, max(value.adjusted() for value in numbers)
-                               - min(value.as_tuple().exponent for value in numbers) + 4)
+                               - min(value.as_tuple().exponent for value in numbers)
+                               + len(str(len(candidates))) + 3)
             try:
                 source_gross = gross * unit[1]
                 source_fee = max(Decimal(0), tax.copy_negate()) * unit[1]
                 signed_tax_total = tax * unit[1]
+                if versioned_split:
+                    finding.update(
+                        category="versioned_split", reason="complete versioned dividend action coverage",
+                        source_gross=source_gross, source_fee=source_fee,
+                        gross_delta=sum(value["gross"] for value in decoded.values()) - source_gross,
+                        fee_delta=sum(value["fee"] for value in decoded.values()) - source_fee,
+                        quantity_deltas=[], signed_tax_rows=[dict(row) for row in tax_rows],
+                        signed_tax_total=signed_tax_total)
+                    continue
+                assert quantity is not None
                 comparisons: list[dict[str, Any]] = []
                 for rows in representations:
                     values = [decoded[item["index"]] for item in rows]
@@ -501,7 +548,7 @@ def historical_dividend_findings(dividends: Sequence[DividendGroup], account_id:
                 reason = "inactive destination outside proven source coverage"
             elif not utc_day:
                 reason = "timezone or invalid destination date cannot prove source identity"
-            elif not (row.get("comment") or "").startswith("dividend#"):
+            elif item.get("versioned_identity") is None and not (row.get("comment") or "").startswith("dividend#"):
                 reason = "legacy destination comment cannot prove source identity"
             findings.append({"source": None, "activity_ids": [item["activity"].get("id")],
                              "category": category, "reason": reason,
@@ -705,6 +752,12 @@ def classify_dividend_findings(findings: list[Finding]) -> list[Finding]:
             result = _readable_set("coherent", "coherent")
         elif category == "outside_window":
             result = _readable_set("outside window", "outside_window", finding["reason"])
+        elif category == "versioned_split":
+            if finding["gross_delta"] == finding["fee_delta"] == 0:
+                result = _readable_set(f"total equal to IBKR, split over {len(finding['activity_ids'])} rows",
+                                       "information", finding["reason"])
+            else:
+                result = _readable_set("amount difference", "to_check", "versioned dividend split totals differ")
         elif category == "differences" or category == "probable_repetition":
             delta = finding.get("delta_class")
             if category == "probable_repetition":
@@ -745,7 +798,7 @@ def classify_dividend_findings(findings: list[Finding]) -> list[Finding]:
                     "missing currency", "conflicting currencies", "unsupported currency"):
                 kind = "information" if finding["reason"] == "unsupported currency" else "to_check"
                 result = _readable_set(finding["reason"], kind, finding["reason"])
-            elif (len(destination) > 1 and "source_gross" in finding and all(values)
+            elif (not finding.get("versioned") and len(destination) > 1 and "source_gross" in finding and all(values)
                   and not any(check["status"] == "fail" for check in finding.get("identity_checks", []))
                   and finding["reason"] not in ("contested destination ownership",
                                                 "duplicate destination activity identity")
@@ -765,7 +818,7 @@ def classify_dividend_findings(findings: list[Finding]) -> list[Finding]:
         if twins[id(group)]:
             group["readable"]["related"] = [tid for twin in twins[id(group)] for tid in twin["activity_ids"]]
     for finding in findings:
-        if finding["source"] is not None:
+        if finding["source"] is not None and finding["category"] != "versioned_split":
             finding["match"] = _propose_match(finding, twins.get(id(finding), []))
             for twin in twins.get(id(finding), []):
                 twin["match"] = finding["match"]
@@ -813,7 +866,8 @@ def _plain_values(values: Mapping[str, Any]) -> str:
 
 def _plain_deltas(row: Mapping[str, Any], currency: str) -> str:
     quantities = ", ".join(_plain_signed(delta) for delta in row["quantity_deltas"])
-    return (f"quantity {quantities}, gross {_plain_signed_money(row['gross_delta'], currency)} "
+    quantity_delta = f"quantity {quantities}, " if quantities else ""
+    return (f"{quantity_delta}gross {_plain_signed_money(row['gross_delta'], currency)} "
             f"{currency}, fee {_plain_signed_money(row['fee_delta'], currency)} {currency}")
 
 
@@ -885,6 +939,8 @@ def _finding_action(finding: Finding) -> str:
         return format_amount_cause(finding["review cause"], finding["review outcome"]).split("  Action: ", 1)[1]
     if finding["readable"]["label"] == "legacy declared-rate rounding":
         return "No action: IBKR rounding accepted."
+    if finding["category"] == "versioned_split" and finding["readable"]["class"] == "to_check":
+        return "Compare the total for these activities with the IBKR statement."
     if finding["reason"] in DIAGNOSTIC_LIMITATIONS:
         return _readable_action(finding["readable"])
     match = finding.get("match")
