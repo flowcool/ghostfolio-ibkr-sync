@@ -11,6 +11,10 @@
 - **Preview before you import.** Simulation shows proposed changes without writing activities or cash to Ghostfolio.
 - **Run it on your schedule.** Use one container with built-in cron on amd64 or arm64.
 
+## How it works
+
+The connector maps securities from the Flex report to Ghostfolio tickers. In live mode, it adds eligible activities and updates cash separately. A successful cash update does not confirm that all activities were imported.
+
 ## Quick start
 
 You need Docker Compose and a reachable [Ghostfolio](https://ghostfol.io) instance. Check [version compatibility](docs/upstreams.md#ghostfolio-compatibility-review).
