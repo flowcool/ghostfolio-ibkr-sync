@@ -1,20 +1,20 @@
 # Ghostfolio IBKR Sync
 
-**Sync your Interactive Brokers (IBKR) trades and dividends to self-hosted Ghostfolio with Docker Compose.**
+![Validate your IBKR Flex report and preview changes before you enable writes.](docs/assets/hero.svg)
+
+**Sync your Interactive Brokers (IBKR) trades and dividends to self-hosted Ghostfolio with Docker Compose.** When you enable writes, the connector also updates your cash balance in the account's base currency.
+
+[Quick start](#quick-start)
 
 - **Skip manual imports.** Pull trades from IBKR Flex reports and check them against existing Ghostfolio activities.
 - **See dividends after tax.** Import paid dividends and record matched withholding tax as a fee.
 - **Preview before you import.** Simulation shows proposed changes without writing activities or cash to Ghostfolio.
 - **Run it on your schedule.** Use one container with built-in cron on amd64 or arm64.
 
-## How it works
-
-The connector fetches your Flex report, resolves tickers and checks for existing activities in the target account.
-When you enable writes, it adds eligible activities and updates base-currency cash separately.
-
 ## Quick start
 
 You need Docker Compose and a reachable [Ghostfolio](https://ghostfol.io) instance. Check [version compatibility](docs/upstreams.md#ghostfolio-compatibility-review).
+The example uses the existing Docker network of your Ghostfolio stack. See the [installation guide](docs/getting-started.md) for network setup and other deployment options.
 Create a target account in your IBKR base currency and get your [Ghostfolio Security Token](docs/configuration.md#choose-authentication).
 Get an IBKR Flex Web Service token and [configure one Flex query for the account](docs/ibkr-setup.md).
 Include Corporate Actions and the dividend fields from the checklist.
@@ -69,7 +69,7 @@ ENV
 sudo chown 10001:10001 mapping.yaml state
 ```
 
-Use the existing network of your Ghostfolio stack and a host name or alias reachable on that network.
+Set `GHOST_HOST` to a host name or alias reachable on that network.
 Use HTTPS outside a trusted Docker network. Match `TZ` to the Ghostfolio server timezone.
 See the [mapping example](mapping.yaml.example) to map an ISIN to the correct Yahoo Finance ticker.
 
