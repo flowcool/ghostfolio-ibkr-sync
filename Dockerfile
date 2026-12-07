@@ -11,7 +11,8 @@ ARG SUPERCRONIC_SHA256SUM_amd64=e618162b8c48b42027460defcfebf68349011c99c65e263a
 ARG SUPERCRONIC_SHA256SUM_arm64=24b5a952bd025cb4d49f900b9c68e3d7c525e155296b08457cb9bc6514be2a1d
 ARG TARGETARCH
 # Upgrade the existing apt packages for Debian security fixes in the pinned base.
-RUN apt-get update && apt-get install -y --no-install-recommends apt libapt-pkg7.0 libzstd1 zlib1g curl && \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    apt libapt-pkg7.0 libzstd1 zlib1g libssl3t64 openssl openssl-provider-legacy curl && \
     curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLO "https://github.com/aptible/supercronic/releases/download/${SUPERCRONIC_VERSION}/supercronic-linux-${TARGETARCH}" && \
     case "${TARGETARCH}" in \
       amd64) EXPECTED="${SUPERCRONIC_SHA256SUM_amd64}" ;; \
