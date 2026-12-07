@@ -85,10 +85,6 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"  # same as the image base
-          cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
       - run: pip install --require-hashes -r requirements-dev.txt
       - name: Check documentation, Compose examples and image guidance
         if: env.RUN_WORK != 'true'
@@ -113,10 +109,6 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-          cache: pip
-          cache-dependency-path: |
-            requirements.txt
-            requirements-dev.txt
       - name: Install runtime, development and audit dependencies
         run: pip install --require-hashes -r requirements-dev.txt
       - name: Audit the complete Python CI environment
