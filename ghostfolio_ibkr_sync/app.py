@@ -512,7 +512,8 @@ def select_account_activities(
     if dividend_input_compatible(candidates):
         for div in candidates:
             proposed, partition_ok = convert_dividend_actions(
-                div, ghost_account_id, mapping, unmapped, dividends, outcome=outcome)
+                div, ghost_account_id, mapping, unmapped, dividends, outcome=outcome,
+                allow_bonus_corroboration=True)
             if not partition_ok:
                 ok = False
                 continue

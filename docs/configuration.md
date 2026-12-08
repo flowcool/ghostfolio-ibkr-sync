@@ -248,6 +248,8 @@ The shared v2 formats are `IBKR#v2#<source-account>:TRADE:<tradeID>` and `IBKR#v
 
 New dividend payment rows must have a source `accountId` that matches the verified report account. Missing or unsafe account/action segments, or oversized comments, fail the account before any financial write. Every action in a security/day group must pass validation before any dividend from that group is sent. Import batches can accept a subset; partial coverage requires separately approved recovery. Enrich the complete Cash Transactions and Change in Dividend Accruals sections as described in [IBKR setup](ibkr-setup.md#prepare-for-structured-dividend-quantities). Missing quantity evidence keeps its existing local rejection outcome.
 
+For normal import and dry run, a single cash payment explicitly labelled `Bonus Dividend` can qualify without its own accrual. It must match one ordinary dividend on the account, contract, currency, ex-date and payment day. The ordinary dividend must have a proven structured quantity. The bonus rate in the Flex description times that quantity must equal the actual gross exactly. When Flex supplies Dividend Type, it must agree with the payment labels. The bonus keeps its own action identity, gross and withholding. Ambiguous or conflicting evidence still holds the group.
+
 **Minor-unit markets.** Yahoo Finance quotes some exchanges in the minor unit (pence, cents) while IBKR reports the major unit. For these the price **and** the fee (or withholding tax) are multiplied by 100 and the currency is changed so that amounts stay correct:
 
 | Yahoo suffix | IBKR currency | Sent to Ghostfolio as | Status |

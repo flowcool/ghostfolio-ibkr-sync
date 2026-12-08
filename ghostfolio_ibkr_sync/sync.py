@@ -7,10 +7,11 @@ and log why; additive-only imports and DRY_RUN guards live in `ghostfolio`.
 
 import logging
 import os
+import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from decimal import Decimal, DecimalException, localcontext
+from decimal import Decimal, DecimalException, Inexact, localcontext
 from math import isfinite
 from typing import Any, Literal, cast
 
@@ -147,6 +148,13 @@ def report_dividend_rejection(dividend: DividendGroup, reason: str, outcome: Run
     record_action(outcome, DIVIDEND_REJECTION_ACTIONS[reason], dividend_scope(dividend))
 
 
+def _associated_dividend_accruals(dividend: DividendGroup,
+                                  key: tuple[str, ...]) -> list[dict[str, str]]:
+    return [row for row in dividend.get("accruals", [])
+            if all(not row.get(field) or row[field] == value
+                   for field, value in zip(DIVIDEND_PAYMENT_KEYS, key, strict=True))]
+
+
 def dividend_action_quantities(dividend: DividendGroup, quiet: bool = False,
                                outcome: RunOutcome | None = None
                                ) -> dict[tuple[str, str], Decimal] | None:
@@ -188,9 +196,7 @@ def dividend_action_quantities(dividend: DividendGroup, quiet: bool = False,
             return reject("contradictory negative-net cash action")
         if net == 0:
             continue
-        associated = [row for row in dividend.get("accruals", [])
-                      if all(not row.get(field) or row[field] == value
-                             for field, value in zip(keys, key, strict=True))]
+        associated = _associated_dividend_accruals(dividend, key)
         if not associated:
             return reject("missing structured quantity evidence")
         if any(not all(row.get(field) for field in keys) for row in associated):
@@ -464,10 +470,68 @@ def partition_dividend_actions(dividend: DividendGroup,
     return parts
 
 
+def _bonus_dividend_rate(part: DividendGroup) -> Decimal | None:
+    payments = part["payments"]
+    if len(payments) != 1 or payments[0].get("type") != "Dividends":
+        return None
+    row = payments[0]
+    if row.get("dividendType", "") not in ("", "Bonus Dividend"):
+        return None
+    symbol, isin, currency = (row.get(field, "") for field in ("symbol", "isin", "currency"))
+    if not (symbol and isin and currency):
+        return None
+    prefix = f"{symbol}({isin}) CASH DIVIDEND {currency} "
+    match = re.fullmatch(re.escape(prefix) + r"([0-9]+(?:\.[0-9]+)?) PER SHARE \(Bonus Dividend\)",
+                         row.get("description", ""))
+    rate = _dividend_decimal(match[1]) if match else None
+    return rate if rate is not None and rate > 0 else None
+
+
+def _corroborated_bonus_quantity(part: DividendGroup, parts: Sequence[DividendGroup]) -> Decimal | None:
+    rate = _bonus_dividend_rate(part)
+    gross = part["gross"]
+    if rate is None or gross is None or gross <= 0:
+        return None
+    payment = part["payments"][0]
+    key = tuple(payment[field] for field in DIVIDEND_PAYMENT_KEYS)
+    if _associated_dividend_accruals(part, key) or any(
+        row.get("accountId", "") in ("", payment["accountId"])
+        and row.get("actionID") == payment["actionID"]
+        for row in part["accruals"]
+    ):
+        return None
+    # Partitioning already checked that every part has the same payment day.
+    scope_fields = ("accountId", "conid", "currency", "exDate", "isin")
+    ordinary = [candidate for candidate in parts
+                if candidate["gross"] and candidate["gross"] > 0
+                and all(candidate["payments"][0].get(field) == payment.get(field) for field in scope_fields)
+                and any(row.get("type") == "Dividends"
+                        and (row.get("dividendType") == "Ordinary Dividend"
+                             or row.get("description", "").endswith(" (Ordinary Dividend)"))
+                        for row in candidate["payments"])]
+    if len(ordinary) != 1:
+        return None
+    if any(row.get("dividendType", "") not in ("", "Ordinary Dividend")
+           or row.get("description", "").endswith(" (Bonus Dividend)")
+           for row in ordinary[0]["payments"] if row.get("type") == "Dividends"):
+        return None
+    quantity = dividend_structured_quantity(ordinary[0], quiet=True)
+    if quantity is None:
+        return None
+    try:
+        with localcontext() as context:
+            context.prec = len(rate.as_tuple().digits) + len(quantity.as_tuple().digits)
+            context.traps[Inexact] = True
+            return quantity if rate * quantity == gross else None
+    except DecimalException:
+        return None
+
+
 def convert_dividend_actions(dividend: DividendGroup, ghost_account_id: str,
                              mapping: Mapping[str, str], unmapped: Unmapped,
                              report_dividends: Sequence[DividendGroup] = (),
-                             outcome: RunOutcome | None = None
+                             outcome: RunOutcome | None = None, *,
+                             allow_bonus_corroboration: bool = False,
                              ) -> tuple[list[Activity], bool]:
     """Prepare the complete historical group; never expose a partial proposal.
 
@@ -490,7 +554,9 @@ def convert_dividend_actions(dividend: DividendGroup, ghost_account_id: str,
                             dividend["symbol"], dividend["date"],
                             part["payments"][0]["actionID"], tax, dividend["currency"])
             continue
-        activity = convert_dividend_to_activity(part, ghost_account_id, mapping, unmapped, outcome=outcome)
+        corroborated = _corroborated_bonus_quantity(part, parts) if allow_bonus_corroboration else None
+        activity = convert_dividend_to_activity(part, ghost_account_id, mapping, unmapped, outcome=outcome,
+                                                corroborated_bonus_quantity=corroborated)
         if activity is None:
             return [], True
         row = part["payments"][0]
@@ -502,7 +568,8 @@ def convert_dividend_actions(dividend: DividendGroup, ghost_account_id: str,
 
 def convert_dividend_to_activity(dividend: DividendGroup, ghost_account_id: str,
                                  mapping: Mapping[str, str], unmapped: Unmapped,
-                                 outcome: RunOutcome | None = None) -> Activity | None:
+                                 outcome: RunOutcome | None = None, *,
+                                 corroborated_bonus_quantity: Decimal | None = None) -> Activity | None:
     """Convert a parse_cash_dividends() entry to a Ghostfolio DIVIDEND activity.
 
     Returns None if the dividend cannot be processed.
@@ -548,7 +615,9 @@ def convert_dividend_to_activity(dividend: DividendGroup, ghost_account_id: str,
         log.warning("Dividend %s %s: net withholding refund %.4g %s — recorded as 0",
                     ibkr_symbol, dividend["date"], dividend["tax"], currency)
 
-    quantity = dividend_structured_quantity(dividend, outcome=outcome)
+    quantity = corroborated_bonus_quantity
+    if quantity is None:
+        quantity = dividend_structured_quantity(dividend, outcome=outcome)
     if quantity is None:
         return None
     qty = float(quantity)
