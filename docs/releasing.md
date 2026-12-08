@@ -444,3 +444,35 @@ adoption needs a separate downstream change. No sibling writer or pin changes.
 
 Lab acceptance needs `LOG_LEVEL=DEBUG` for the bounded `LAB_EVIDENCE` records.
 INFO logs do not include them. This setting does not authorize any live operation.
+
+## Release runner rehearsal
+
+Use the rehearsal to check the release sequence without GitHub, a registry,
+the brokers or the shared labs. It writes synthetic service results in a new
+private run directory.
+
+```bash
+run_root=$(mktemp -d)
+python3 scripts/release_run.py plan \
+  --commit "$(git rev-parse origin/main)" --candidate v4.3.12-rc.1 \
+  --previous-tag v4.3.11 \
+  --previous-digest sha256:d77891ed2e9c68ea3ff124386a878df48d53df0dcf22ebf509074a3df74790b5 \
+  > "$run_root/plan.json"
+XDG_RUNTIME_DIR="/run/user/$(id -u)" python3 scripts/release_run.py rehearse \
+  "$run_root/plan.json" "$run_root/run" --detached
+python3 scripts/release_run.py status "$run_root/run"
+```
+
+Read the status again after the worker finishes. Expect `mode: rehearsal`
+and `status: complete`. Use the printed unit name to read phase changes
+with `journalctl --user -u UNIT`. For an interrupted rehearsal, use
+`reconcile "$run_root/run"` to read exact one-shot and journal evidence.
+Use `resume "$run_root/run"` to recheck the evidence. A missing result
+holds the release. The rehearsal only updates its own directory.
+
+The live `start` command requires an approval reference and the SHA-256 of
+the reviewed plan. It currently refuses before publication. The shared lab
+runbook uses Beads reservations and stopped-state inspection. The qualification
+harness checks that the operation reference is present. Manual and automated
+entry points require a shared atomic reservation before the runner can make
+live changes. Continue to use the release procedure above for live releases.

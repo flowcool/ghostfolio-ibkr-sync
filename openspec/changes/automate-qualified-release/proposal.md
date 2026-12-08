@@ -8,7 +8,8 @@ Release 4.3.11 required repeated manual checks and transfer of evidence between 
 - Record the commit, tags, authorization and rollback digest before the run.
 - Use the existing GitHub build, both Infra labs and the existing promotion workflow.
 - Retain the result of each completed step. Show the current phase and report important changes once.
-- Stop on failure or uncertainty. Resume from independently verified results where safe.
+- Refuse a live start until the labs have a common exclusive reservation. Verify ownership before lab writes.
+- Stop on failure or uncertainty. Retain the identity of any lab one-shot that could outlive its supervisor.
 
 | Scope | Coverage |
 | --- | --- |
