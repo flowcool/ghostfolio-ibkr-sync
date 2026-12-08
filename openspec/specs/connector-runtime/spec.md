@@ -89,9 +89,9 @@ The connector SHALL select Trade children excluding CASH/OPT, DETAIL dividend/PI
 
 Acquire and validate the configured source reports once into a run inventory before review dispatch, including when activity review is disabled. Retain per-source acquisition failures and process independently safe accounts; one missing report SHALL not turn the entire inventory into a success or stop every other account. Preserve existing cross-account reference-replacement and uncertainty fences. Check source account before target lookup or financial action. The inventory changes acquisition timing, not account ownership, existing financial prerequisites or failure isolation. Explicit associated cash evidence SHALL be reported without creating new cash activities or changing dividend conversion. Trades SHALL use BUY for exact BUY and SELL for exact SELL; any other `buySell` value SHALL reject the row (error, run not ok, other trades unaffected); absolute quantity/price; commission/withholding fees with refunds/rebates clamped to zero. Nonpositive payments SHALL skip.
 
-Cash Transactions SHALL establish payments/gross/withholding. Conversion SHALL preserve account, currency/scaling, cash-day UTC date; comments SHALL use the new v2 identity. Description inference and one-unit fallback SHALL be removed.
+Cash Transactions SHALL establish payments/gross/withholding. Conversion SHALL preserve account, currency/scaling, cash-day UTC date; comments SHALL use the new v2 identity. Description inference and one-unit fallback SHALL be removed. The corroborated bonus dividend quantity requirement permits using an explicit cash rate to check an independently proven quantity.
 
-Each net-positive action SHALL require identical nonempty `accountId/conid/currency/actionID/exDate`, one unique `Re` with `payDate` matching cash day, and matching `date` OR `reportDate`. Associated quantities SHALL agree as positive finite decimals before numeric conversion, without rounding/tolerance. `Re` alone SHALL NOT establish payment.
+Except where Corroborated bonus dividend quantity applies, each net-positive action SHALL require identical nonempty `accountId/conid/currency/actionID/exDate`, one unique `Re` with `payDate` matching cash day, and matching `date` OR `reportDate`. Associated quantities SHALL agree as positive finite decimals before numeric conversion, without rounding/tolerance. `Re` alone SHALL NOT establish payment.
 
 Dividend/PIL portions of one action SHALL use one common quantity, never sum quantities. Distinct ordinary/bonus actions SHALL produce distinct activities, each with its own proven quantity. Zero-net actions SHALL provide no quantity; negative-net actions/mixed currencies/incompatible evidence SHALL reject the group. Results SHALL be row-order independent. Price SHALL be cash gross/quantity, irrespective of accrual money/rate. After numeric conversion/minor-unit scaling, quantity/price SHALL remain positive finite and fee nonnegative finite; overflow/positive underflow SHALL reject the group.
 
@@ -1208,3 +1208,14 @@ The source proof identifies Ghostfolio 3.96.0 at upstream commit
 `2f21c2558684e8cc9974f1b2da683992a83ef3cb` and observed destination digest
 `sha256:97b9dd2e8b07610bfa383480b911065f7497070f53c302c037ab8a1b596ccae5`.
 This evidence SHALL NOT replace G3/G4 for the future connector candidate.
+
+### Requirement: Corroborated bonus dividend quantity
+
+In normal import and its simulation, a bonus action with one positive dividend cash row and no associated accrual evidence MAY use the structured quantity of one distinct ordinary dividend action. Require explicit IBKR bonus and ordinary labels. If Flex supplies `dividendType`, it SHALL agree with the labels. Require the same account, contract, currency, ex-date and payment day. Require exactly one matching positive ordinary action and validate its quantity with the existing structured rules. Require a positive rate in the bonus cash description in the cash currency. The rate multiplied by the proven quantity SHALL equal the actual gross cash exactly. Existing or potentially matching bonus accrual evidence SHALL use or fail the structured path. Reject ambiguity, invalid rates and disagreement under the existing whole-group rule. Use the bonus action identity, actual gross and associated withholding. Existing deduplication SHALL apply.
+
+The historical comparison, correction and recovery paths SHALL retain their structured evidence requirements.
+
+#### Scenario: Corroborated bonus import
+
+- **WHEN** `.venv/bin/python -m pytest -q tests/test_orchestration.py -k bonus_dividend_quantity` runs the two reported payment shapes, repeat import, and missing, ambiguous or contradictory evidence
+- **THEN** the matching payments retain distinct identities and exact cash and withholding, repeat import emits no duplicate, and an invalid action holds its group.

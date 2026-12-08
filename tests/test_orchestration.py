@@ -568,6 +568,87 @@ def test_v2_action_conflict_additional_same_day_action_requires_manual_review(mo
     assert world.activities == []
 
 
+def bonus_dividend_xml(ordinary_gross, ordinary_rate, bonus_gross, bonus_rate, withholding):
+    root = ET.fromstring(report(divs=div_xml(ordinary_gross) +
+                               div_xml(bonus_gross).replace('actionID="A1"', 'actionID="BONUS"')))
+    cash, evidence = root.find(".//CashTransactions"), root.find(".//ChangeInDividendAccruals")
+    cash[0].set("description", f"KO({ISIN_KO}) CASH DIVIDEND USD {ordinary_rate} PER SHARE (Ordinary Dividend)")
+    cash[1].set("description", f"KO({ISIN_KO}) CASH DIVIDEND USD {bonus_rate} PER SHARE (Bonus Dividend)")
+    ET.SubElement(cash, "CashTransaction", dict(cash[1].attrib, type="Withholding Tax",
+                                                amount=withholding, exDate=""))
+    evidence.remove(evidence[1])
+    return root
+
+
+@pytest.mark.parametrize("ordinary_gross,ordinary_rate,bonus_gross,bonus_rate,withholding",
+                         [("1500", "15", "300", "3", "-46"), ("3001", "30", "1000", "10", "-153")])
+def test_bonus_dividend_quantity_import_and_repeat(monkeypatch, ordinary_gross, ordinary_rate,
+                                                  bonus_gross, bonus_rate, withholding):
+    root = bonus_dividend_xml(ordinary_gross, ordinary_rate, bonus_gross, bonus_rate, withholding)
+    if ordinary_gross == "3001":
+        cash = root.find(".//CashTransactions")
+        cash[0].set("dividendType", "Ordinary Dividend")
+        cash[1].set("dividendType", "Bonus Dividend")
+    world = World(monkeypatch, ET.tostring(root, encoding="unicode"))
+
+    assert world.run()[1] is True
+    by_id = {a["comment"]: a for a in world.activities}
+    assert set(by_id) == {"IBKR#v2#U1:DIVIDEND:A1", "IBKR#v2#U1:DIVIDEND:BONUS"}
+    ordinary = by_id["IBKR#v2#U1:DIVIDEND:A1"]
+    bonus = by_id["IBKR#v2#U1:DIVIDEND:BONUS"]
+    assert (ordinary["quantity"], ordinary["unitPrice"], ordinary["fee"]) == (
+        100, float(ordinary_gross) / 100, 0)
+    assert (bonus["quantity"], bonus["unitPrice"], bonus["fee"]) == (100, float(bonus_rate), -float(withholding))
+    assert world.run(pos=world.pos)[1] is True
+    assert len(world.activities) == 2
+
+
+@pytest.mark.parametrize("failure", ["wrong_rate", "wrong_currency", "different_ex_date", "wrong_bonus_type",
+                                     "wrong_ordinary_type",
+                                     "ambiguous_ordinary", "incomplete_bonus_accrual",
+                                     "conflicting_bonus_accrual", "missing_ordinary_accrual"])
+def test_bonus_dividend_quantity_rejects_unproven_bonus(monkeypatch, caplog, failure):
+    root = bonus_dividend_xml("1500", "15", "300", "3", "-46")
+    cash, evidence = root.find(".//CashTransactions"), root.find(".//ChangeInDividendAccruals")
+    if failure == "wrong_rate":
+        cash[1].set("description", cash[1].get("description").replace("3 PER", "3.01 PER"))
+    elif failure == "wrong_currency":
+        cash[1].set("description", cash[1].get("description").replace("USD", "EUR"))
+    elif failure == "different_ex_date":
+        cash[1].set("exDate", "20260702")
+    elif failure == "wrong_bonus_type":
+        cash[1].set("dividendType", "Ordinary Dividend")
+    elif failure == "wrong_ordinary_type":
+        cash[0].set("dividendType", "Bonus Dividend")
+    elif failure == "ambiguous_ordinary":
+        ET.SubElement(cash, "CashTransaction", dict(
+            cash[0].attrib, actionID="OTHER", description="KO cash distribution (Ordinary Dividend)"))
+        ET.SubElement(evidence, "ChangeInDividendAccrual", dict(evidence[0].attrib, actionID="OTHER"))
+    elif failure == "incomplete_bonus_accrual":
+        ET.SubElement(evidence, "ChangeInDividendAccrual", dict(evidence[0].attrib, actionID="BONUS", quantity=""))
+    elif failure == "conflicting_bonus_accrual":
+        ET.SubElement(evidence, "ChangeInDividendAccrual", dict(evidence[0].attrib, actionID="BONUS", conid="other"))
+    else:
+        evidence.remove(evidence[0])
+
+    world = World(monkeypatch, ET.tostring(root, encoding="unicode"))
+    world.run()
+    assert world.activities == []
+    assert world.cash_calls == [(ACC, 100.5)]
+    assert "structured quantity" in caplog.text
+
+
+def test_bonus_dividend_quantity_prefers_its_own_accrual(monkeypatch):
+    root = bonus_dividend_xml("1500", "15", "300", "3", "-46")
+    evidence = root.find(".//ChangeInDividendAccruals")
+    ET.SubElement(evidence, "ChangeInDividendAccrual", dict(evidence[0].attrib, actionID="BONUS", quantity="50"))
+    world = World(monkeypatch, ET.tostring(root, encoding="unicode"))
+
+    assert world.run()[1] is True
+    bonus = next(a for a in world.activities if a["comment"].endswith(":BONUS"))
+    assert (bonus["quantity"], bonus["unitPrice"], bonus["fee"]) == (50, 6, 46)
+
+
 def test_v2_partition_isolation_invalid_actions_fail_account(monkeypatch, caplog):
     rows = (div_xml(amount="30")
             + div_xml(amount="-5").replace('actionID="A1"', 'actionID="A2"'))
