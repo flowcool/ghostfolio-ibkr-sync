@@ -59,7 +59,7 @@ Release SHALL be candidate-specific. In an already-normalized history without a 
 
 ### Requirement: Native evidence requires a qualified destination
 
-Accept native split evidence only after an authenticated read establishes a stable Ghostfolio version of at least 3.91.0. Unknown, malformed, prerelease and older versions SHALL NOT certify native treatment. Do not require administrator credentials. Native-evidence enablement SHALL require image-backed version/profile read proof with a non-admin user and the minimum documented permissions; that runtime proof remains pending. Missing/denied split evidence SHALL mean unresolved representation, not an empty split list. Version read failure SHALL hold only work whose proof depends on native treatment; ordinary unaffected imports SHALL retain their existing requirements.
+Accept native split evidence for a forward split only after an authenticated read establishes a stable Ghostfolio version of at least 3.103.0. Unknown, malformed, prerelease and older versions SHALL NOT certify native treatment. Do not require administrator credentials. Ghostfolio 3.103.0 passed the isolated non-admin version, asset and holding reads. Native reverse-split treatment remains unresolved. Missing/denied split evidence SHALL mean unresolved representation, not an empty split list. Version read failure SHALL hold only work whose proof depends on native treatment; ordinary unaffected imports SHALL retain their existing requirements.
 
 Version and ratio existence are necessary evidence, not acceptance of all event shapes. Require exact effective-quantity agreement and complete identity scope. Independently calculate effective quantities from complete activity/event evidence and compare with a holding response of matching account scope. A user-wide holding response SHALL NOT be treated as a target-account holding; reconcile its full visible account composition separately or keep the target proof unresolved. Cached holding agreement alone SHALL NOT certify a representation. Use bounded read-only observations on stale/unavailable holdings; never resend a financial request or flush caches to manufacture agreement. No epsilon, rounding or integer coercion SHALL turn a native quantity discrepancy into agreement. A failed native case SHALL remain unresolved. The initial increment SHALL send no native split request, activity repair, cash-component creation, identifier remapping or historical conversion.
 
@@ -134,3 +134,14 @@ Baseline: candidate README states full report retention grows with acquisitions;
 #### Scenario: Maintenance reporting and manual reconciliation
 - **WHEN** `python -m pytest -q tests/test_corporate_actions.py -k retention_reporting` covers maintenance-only failure, missing required proof, disabled/enabled Apprise, simulation and unchanged manual review proposals/journals
 - **THEN** warnings join at most one redacted summary per completed run, maintenance-only failure leaves otherwise valid trading and exit status unchanged, proof failure retains its fence, and no reconciliation job or journal expiration is introduced.
+
+### Requirement: Non-admin proof for a forward split
+
+After a verified HTTP 403 on the profile read, the connector SHALL read the authenticated asset endpoint. Stable Ghostfolio 3.103.0 is the first qualified native-read version. Older or unproven versions SHALL retain the native hold.
+
+A native forward split with one unchanged ISIN MAY proceed when the profile omits the ISIN. Require an explicit unique mapping from the source ISIN to the Yahoo symbol. Require one or more active pre-event BUY rows bound to that profile and destination account. At least one SHALL match a unique source-scoped v2 trade identity, exact execution instant and raw quantity in the retained source reports. A conflicting identity, duplicate binding or explicit conflicting ISIN SHALL retain the hold. Existing source position, effective date, ratio, coverage and exact destination holding requirements SHALL apply.
+
+#### Scenario: Read and qualify a native forward split
+
+- **WHEN** `.venv/bin/python -m pytest -q tests/test_corporate_actions.py -k native_forward_split` runs the authenticated alternate read and matching and conflicting proof cases
+- **THEN** only complete evidence releases effective holdings. HTTP failures other than 403 do not select the alternate endpoint.

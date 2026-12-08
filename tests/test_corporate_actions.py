@@ -989,6 +989,86 @@ def test_candidate_units_normalized_history_and_boundary_day_stay_held():
     )
 
 
+@pytest.mark.parametrize("variant", ["verified", "missing_mapping", "wrong_account", "duplicate",
+                                    "wrong_time", "wrong_units", "conflicting_isin", "alias"])
+def test_native_forward_split_requires_exact_imported_trade_binding(variant):
+    from ghostfolio_ibkr_sync.corporate_actions import candidate_held, decide
+
+    isin = "JP0000000001"
+    symbol = "SAMPLE.T"
+    before_xml = ET.fromstring(report([], end="20250326"))
+    statement = before_xml.find("FlexStatement")
+    ET.SubElement(ET.SubElement(statement, "OpenPositions"), "OpenPosition",
+                  accountId="SOURCE", conid="CONTRACT1", isin=isin,
+                  levelOfDetail="SUMMARY", position="100")
+    ET.SubElement(statement.find("Trades"), "Trade", accountId="SOURCE", conid="CONTRACT1",
+                  isin=isin, tradeID="BUY1", buySell="BUY", quantity="100",
+                  dateTime="20250324;080000 EDT", tradePrice="12", currency="JPY")
+    reports = [
+        inventory(ET.tostring(before_xml, encoding="unicode"), "SOURCE"),
+        inventory(report([action()], start="20250327"), "SOURCE"),
+    ]
+    mapping = {isin: symbol}
+    profile = {"symbol": symbol, "dataSource": "YAHOO", "currency": "JPY"}
+    row = dict(id="ROW", accountId="TARGET", type="BUY", quantity=100, unitPrice=12,
+               fee=0, date="2025-03-24T12:00:00Z", assetProfile=dict(profile),
+               comment="IBKR#v2#SOURCE:TRADE:BUY1")
+    rows = [row]
+    if variant == "missing_mapping":
+        mapping.clear()
+    elif variant == "wrong_account":
+        row["comment"] = "IBKR#v2#OTHER:TRADE:BUY1"
+    elif variant == "duplicate":
+        rows.append(dict(row, id="OTHER", accountId="OTHER"))
+    elif variant == "wrong_time":
+        row["date"] = "2025-03-24T13:00:00Z"
+    elif variant == "wrong_units":
+        row["quantity"] = 99
+    elif variant == "conflicting_isin":
+        profile["isin"] = "JP0000000002"
+    elif variant == "alias":
+        mapping["JP0000000002"] = symbol
+    evidence = {symbol: {"profile": {"assetProfile": profile, "splits": [
+        {"date": "2025-03-27", "numerator": 5, "denominator": 1}]},
+        "holding": {"quantity": 500}, "version": "3.103.0"}}
+    proofs = {("SOURCE", "EVENT1"): {"effective_date": "2025-03-27"}}
+    decision = decide(reports, "SOURCE", "TARGET", mapping, dict(count=len(rows), activities=rows),
+                      evidence, proofs)
+    sale = dict(type="SELL", symbol=symbol, date="2025-03-28T00:00:00Z")
+    assert candidate_held(decision, sale) is (variant != "verified")
+    if variant == "verified":
+        assert decision["effective"][symbol] == 500
+
+
+@pytest.mark.parametrize("http_status", [403, 404])
+def test_native_forward_split_profile_fallback_only_for_forbidden(monkeypatch, http_status):
+    import json
+    import requests
+    from ghostfolio_ibkr_sync.ghostfolio import ghost_corporate_evidence
+
+    seen = []
+
+    def get(url, **kwargs):
+        seen.append(url)
+        assert kwargs["allow_redirects"] is False
+        response = requests.Response()
+        response.status_code = http_status if "/asset-profiles/" in url else 200
+        payload = ({"splits": [dict(date="2025-03-27", numerator=2, denominator=1)]}
+                   if "/asset/" in url else {"quantity": 60, "meta": {"version": "3.103.0"}})
+        response._content = json.dumps(payload).encode()
+        return response
+
+    monkeypatch.setattr(requests, "get", get)
+    config = {"ghost_host": "https://ghost.example", "ghost_token": "fixture"}
+    if http_status == 403:
+        assert ghost_corporate_evidence(config, "SAMPLE.T")["version"] == "3.103.0"
+        assert "/api/v1/asset/YAHOO/SAMPLE.T" in seen[1]
+    else:
+        with pytest.raises(RuntimeError, match="read unavailable"):
+            ghost_corporate_evidence(config, "SAMPLE.T")
+        assert len(seen) == 1
+
+
 def test_effective_holdings_source_forward_delta_requires_independent_before_position():
     from ghostfolio_ibkr_sync.corporate_actions import decide
 
@@ -1025,8 +1105,9 @@ def test_effective_holdings_source_forward_delta_requires_independent_before_pos
     "version,expected",
     [
         ("3.90.9", False),
-        ("3.91.0", True),
-        ("3.92.0", True),
+        ("3.102.0", False),
+        ("3.103.0", True),
+        ("3.104.0", True),
         ("3.92.0-rc.1", False),
         (None, False),
         ("v3.92.0", False),
@@ -1038,7 +1119,7 @@ def test_native_evidence_version_is_a_necessary_gate(version, expected):
     assert native_version_supported(version) is expected
 
 
-def test_native_evidence_effective_holdings_exact_residue_stays_unresolved(monkeypatch):
+def test_native_evidence_effective_holdings_exact_residue_stays_unresolved():
     from decimal import Decimal
     from ghostfolio_ibkr_sync import corporate_actions as ca
 
@@ -1049,16 +1130,13 @@ def test_native_evidence_effective_holdings_exact_residue_stays_unresolved(monke
     evidence["SAMPLE.T"]["profile"]["splits"] = [
         {"date": "2025-03-27", "numerator": 1, "denominator": 30}
     ]
-    evidence["SAMPLE.T"]["version"] = "3.92.0"
-    monkeypatch.setattr(
-        ca, "NATIVE_READ_QUALIFIED", True
-    )  # offline calculation, no runtime qualification
-    assert not ca.decide(
-        reports, "SOURCE", "TARGET", mapping, snapshot, evidence, proofs
-    )["symbols"]
-    evidence["SAMPLE.T"]["holding"]["quantity"] = Decimal("100.00000000000001")
+    evidence["SAMPLE.T"]["version"] = "3.103.0"
+    with pytest.raises(RuntimeError, match="destination_holding_mismatch"):
+        ca.destination_quantities(snapshot, {**evidence["SAMPLE.T"], "holding": {
+            "quantity": Decimal("100.00000000000001")}}, "SAMPLE.T", "TARGET")
+    assert ca.destination_quantities(snapshot, evidence["SAMPLE.T"], "SAMPLE.T", "TARGET")[0] == 100
     result = ca.decide(reports, "SOURCE", "TARGET", mapping, snapshot, evidence, proofs)
-    assert "SAMPLE.T" in result["symbols"]
+    assert "native_read_unqualified" in result["findings"]["EVENT1"]["reasons"]
 
 
 def notification_decision(held=False, reason="observed"):
