@@ -23,7 +23,7 @@ from _sync_helpers import (
     structured_input_xml,
     trade_xml,
 )
-from ghostfolio_ibkr_sync import app, config, ghostfolio, ibkr, notify, sync
+from ghostfolio_ibkr_sync import activity_review, app, config, ghostfolio, ibkr, notify, sync
 
 original_import = ghostfolio.ghost_import_activities
 
@@ -578,6 +578,17 @@ def bonus_dividend_xml(ordinary_gross, ordinary_rate, bonus_gross, bonus_rate, w
                                                 amount=withholding, exDate=""))
     evidence.remove(evidence[1])
     return root
+
+
+def test_bonus_dividend_review_reports_missing_evidence_without_claiming_import_failure(caplog):
+    root = bonus_dividend_xml("1500", "15", "300", "3", "-46")
+    xml = ET.tostring(root, encoding="unicode")
+
+    with caplog.at_level(logging.INFO):
+        assert activity_review.source_events(xml, "U1", ACC, {}) == {}
+
+    assert "not eligible for historical review" in caplog.text
+    assert "not imported" not in caplog.text
 
 
 @pytest.mark.parametrize("ordinary_gross,ordinary_rate,bonus_gross,bonus_rate,withholding",

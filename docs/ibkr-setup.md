@@ -127,8 +127,16 @@ Include ClientAccountID (`accountId`), Type, ActionID, TransactionID,
 LevelOfDetail, ConID, ISIN, Symbol, Quantity, CurrencyPrimary, Date/Time **with
 time zone**, Report Date, Description and Action Description. Include available
 Amount, Proceeds and realized/value fields. Missing cash is different from zero.
-Do not add Open Positions solely for this feature. These fields do not prove
-complete lifetime coverage or authorize corporate-action treatment.
+Ordinary import and split detection can run without Open Positions. These
+fields do not prove complete lifetime coverage.
+
+To qualify a native forward split, also select ConID in Trades and retain an
+IBKR Open Positions report from before the split. Keep the account, ConID, ISIN,
+quantity and Summary detail on the position row. The connector needs the
+official effective date and matching native ratio. On Ghostfolio 3.103.0 or
+later, an explicit ISIN-to-Yahoo mapping and a matching imported trade can bind
+the profile when Ghostfolio omits the ISIN. An unresolved binding holds the
+affected buys and sells.
 
 ### Query output settings
 

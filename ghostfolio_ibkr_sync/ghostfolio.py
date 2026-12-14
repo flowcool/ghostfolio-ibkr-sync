@@ -764,6 +764,10 @@ def ghost_update_reviewed_activity(config: Config, payload: dict[str, Any]) -> N
         raise RuntimeError("Review correction rejected or uncertain; retained journal")
 
 
+class CorporateReadForbidden(RuntimeError):
+    """Ghostfolio explicitly denied the authenticated evidence read."""
+
+
 def ghost_read_exact(config: Config, route: str, *, params: dict[str, str] | None = None) -> dict[str, Any]:
     """One credential-safe GET with original decimal evidence, never a retry."""
     validate_ghost_host(config["ghost_host"])
@@ -773,6 +777,8 @@ def ghost_read_exact(config: Config, route: str, *, params: dict[str, str] | Non
         response = requests.get(config["ghost_host"] + route,
                                 headers=ghost_headers(config["ghost_token"]),
                                 params=params, timeout=(10, 30), allow_redirects=False)
+        if response.status_code == 403 and not ghost_response_is_redirect(response):
+            raise CorporateReadForbidden("Corporate-action read forbidden")
         if ghost_response_is_redirect(response) or not 200 <= response.status_code < 300:
             raise RuntimeError("Corporate-action read unavailable")
         result = json.loads(response.content, parse_int=Decimal, parse_float=Decimal)
@@ -787,12 +793,16 @@ def ghost_corporate_evidence(config: Config, symbol: str) -> dict[str, Any]:
     """Read existing profile and user-wide holding; the caller reconciles scope."""
     from urllib.parse import quote
 
-    profile = ghost_read_exact(config, "/api/v1/asset-profiles/YAHOO/" + quote(symbol, safe=""))
+    asset = "/YAHOO/" + quote(symbol, safe="")
+    try:
+        profile = ghost_read_exact(config, "/api/v1/asset-profiles" + asset)
+    except CorporateReadForbidden:
+        profile = ghost_read_exact(config, "/api/v1/asset" + asset)
     holding: dict[str, Any] | None = None
     # Bounded GET-only observations. A missing/stale result never resends a write.
     for _ in range(2):
         try:
-            holding = ghost_read_exact(config, "/api/v1/portfolio/holding/YAHOO/" + quote(symbol, safe=""))
+            holding = ghost_read_exact(config, "/api/v1/portfolio/holding" + asset)
             break
         except RuntimeError:
             continue

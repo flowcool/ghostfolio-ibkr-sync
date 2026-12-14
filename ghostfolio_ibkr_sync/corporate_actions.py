@@ -29,7 +29,11 @@ from ghostfolio_ibkr_sync.activity_review import (
     read_yaml,
     safe_path,
 )
-from ghostfolio_ibkr_sync.ghostfolio import activity_date_is_current, activity_is_active
+from ghostfolio_ibkr_sync.ghostfolio import (
+    activity_date_is_current,
+    activity_is_active,
+    parse_versioned_activity_identity,
+)
 from ghostfolio_ibkr_sync.ibkr import (
     IBKR_MAX_XML_BYTES,
     parse_ibkr_datetime,
@@ -962,15 +966,10 @@ def load_date_proofs(filename: str | None) -> dict[tuple[str, str], DateProof]:
     return result
 
 
-# Native reads remain unavailable as financial proof until the separate
-# image-backed, non-admin qualification required by OpenSpec is retained.
-NATIVE_READ_QUALIFIED = False
-
-
 def native_version_supported(value: object) -> bool:
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
         return False
-    return tuple(map(int, value.split("."))) >= (3, 91, 0)
+    return tuple(map(int, value.split("."))) >= (3, 103, 0)
 
 
 def row_profile(row: dict[str, Any]) -> dict[str, Any]:
@@ -1138,10 +1137,7 @@ def destination_quantities(
         raise RuntimeError("destination_splits_unavailable")
     splits = profile_response["splits"]
     native = bool(splits)
-    if native and (
-        not NATIVE_READ_QUALIFIED
-        or not native_version_supported(evidence.get("version"))
-    ):
+    if native and not native_version_supported(evidence.get("version")):
         raise RuntimeError("native_read_unqualified")
     total = Fraction(0)
     account = Fraction(0)
@@ -1232,6 +1228,73 @@ def merge_event_rows(
     return merged
 
 
+def forward_profile_binding(
+    reports: list[Inventory],
+    event: Event,
+    effective: str,
+    source: str,
+    target: str,
+    symbol: str,
+    mapping: dict[str, str],
+    snapshot: dict[str, Any],
+    response: dict[str, Any],
+) -> bool:
+    """Prove the Yahoo identity of a same-ISIN split via an exact imported BUY."""
+    if not response.get("splits") or len(event["isins"]) != 1 or len(event["rows"]) != 1:
+        return False
+    isin = event["isins"][0]
+    action = event["rows"][0]
+    if action.get("type") != "FS" or {key for key, value in mapping.items() if value == symbol} != {isin}:
+        return False
+    currency = action.get("currency")
+    if not currency or response["assetProfile"].get("currency") != currency:
+        return False
+
+    trades: dict[str, dict[str, str]] = {}
+    contract = action.get("conid")
+    for report in reports:
+        for trade in report["trades"]:
+            if trade.get("isin") != isin or trade.get("conid") != contract:
+                continue
+            trade_id = trade.get("tradeID", "")
+            if trade_id and trades.setdefault(trade_id, trade) != trade:
+                return False
+
+    seen: set[str] = set()
+    matched_buy = False
+    for row in snapshot["activities"]:
+        comment = row.get("comment")
+        if not isinstance(comment, str) or not comment.startswith(f"IBKR#v2#{source}:"):
+            continue
+        identity = parse_versioned_activity_identity(comment, row.get("type"))
+        if identity is None or identity[1] != "TRADE" or identity[2] not in trades:
+            continue
+        trade_id = identity[2]
+        trade = trades[trade_id]
+        profile = row_profile(row)
+        stamp = parse_ibkr_datetime(trade.get("dateTime"))
+        if (
+            trade_id in seen
+            or trade.get("accountId") != source
+            or row.get("accountId") != target
+            or profile.get("symbol") != symbol
+            or profile.get("dataSource") != "YAHOO"
+            or profile.get("isActive") is False
+            or not activity_is_active(row)
+            or trade.get("currency") != currency
+            or trade.get("buySell") != row.get("type")
+            or stamp is None
+            or not isinstance(row.get("date"), str)
+            or datetime.fromisoformat(row["date"]) != datetime.fromisoformat(stamp)
+            or number(row.get("quantity")) != abs(number(trade.get("quantity")))
+        ):
+            return False
+        seen.add(trade_id)
+        if row["type"] == "BUY" and stamp[:10] < effective and number(row["quantity"]) > 0:
+            matched_buy = True
+    return matched_buy
+
+
 def decide(
     reports: list[Inventory],
     source: str,
@@ -1319,7 +1382,7 @@ def decide(
                     or profile.get("symbol") != symbol
                     or profile.get("dataSource") != "YAHOO"
                     or profile.get("isActive") is False
-                    or profile.get("isin") not in event["isins"]
+                    or (profile.get("isin") is not None and profile["isin"] not in event["isins"])
                 ):
                     raise RuntimeError("destination_identity_conflict")
                 for row in snapshot.get("activities", []):
@@ -1340,6 +1403,10 @@ def decide(
                         )
                     ):
                         raise RuntimeError("competing_destination_alias")
+                if profile.get("isin") is None and not forward_profile_binding(
+                    reports, event, dates[key], source, target, symbol, mapping, snapshot, response
+                ):
+                    raise RuntimeError("destination_identity_conflict")
                 event["conclusions"]["identity"] = "observed_agreement"
                 event["conclusions"]["history"] = history_conclusion(
                     reports, snapshot, symbol, target, qualified_mapping
@@ -1352,6 +1419,8 @@ def decide(
                 actual, _, native = destination_quantities(
                     snapshot, evidence[symbol], symbol, target
                 )
+                if native and any(row.get("type") != "FS" for row in event["rows"]):
+                    raise RuntimeError("native_read_unqualified")
                 if expected != actual:
                     # A new post-event trade can explain why the destination is
                     # behind the broker. It must still pass normal candidate,
