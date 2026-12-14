@@ -470,9 +470,38 @@ with `journalctl --user -u UNIT`. For an interrupted rehearsal, use
 Use `resume "$run_root/run"` to recheck the evidence. A missing result
 holds the release. The rehearsal only updates its own directory.
 
-The live `start` command requires an approval reference and the SHA-256 of
-the reviewed plan. It currently refuses before publication. The shared lab
-runbook uses Beads reservations and stopped-state inspection. The qualification
-harness checks that the operation reference is present. Manual and automated
-entry points require a shared atomic reservation before the runner can make
-live changes. Continue to use the release procedure above for live releases.
+## Automated release
+
+Use the lab host with a running systemd user manager. Make `gh`, Docker with
+Buildx, and `cosign` available to its environment. Use the maintainer account
+for GitHub. Prepare a clean worker checkout, a clean product checkout at the
+release commit and the canonical Infra checkout. Make the product development
+interpreter available to the Infra harness.
+
+Generate a plan with the exact Infra revision using `plan --infra-commit SHA`
+and the release arguments shown above. Obtain approval for the plan, including
+the release commit, candidate and stable tags and the rollback digest. Record
+the approval reference and the SHA-256 of the plan file.
+
+```bash
+python3 scripts/release_run.py start "$plan_file" "$run_directory" \
+  --approval "$approval_reference" --plan-sha256 "$plan_digest" \
+  --operation-ref "$operation_reference" --infra-checkout "$infra_checkout" \
+  --product-checkout "$product_checkout" --product-python "$product_python"
+```
+
+Use a new private run directory outside all source checkouts. The command
+prints the detached unit name. Follow the phases with
+`journalctl --user -u UNIT`. Run `status "$run_directory"` to read the last
+durable state. The worker acquires both shared lab leases before publication.
+It retains the lease through verification of the stable release. The worker
+uploads only the approved qualification record and verifies the stable and
+latest digests.
+
+If a phase stops, preserve the run directory and its lease token file.
+Use `reconcile "$run_directory"` to read the lab reservations, exact one-shot
+identities and journal status. Use `resume "$run_directory"` to verify retained
+results. The worker can adopt a fully verified pending phase. An unresolved
+phase remains held. Do not retry its write. Follow the shared lab runbook to
+recover and release an owned lease after stopped proof. The first live
+adoption requires approval of the exact release and both stopped lab results.

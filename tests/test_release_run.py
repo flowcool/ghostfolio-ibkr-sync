@@ -240,3 +240,186 @@ def test_qualified_promotion_failed_gate_cannot_write_stable(tmp_path, monkeypat
     status = json.loads(command("status", directory).stdout)
     assert status["status"] == "held" and status["pending"] == phase
     assert not (directory / "synthetic-services/stable.json").exists()
+
+
+def test_authorized_start_records_exact_plan_before_detaching(tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import release_live as live
+    import release_run as release
+
+    directory = tmp_path / "run"
+    plan = release.make_plan(COMMIT, "v4.3.12-rc.1", "v4.3.11", PREVIOUS, "c" * 40)
+    plan_path = tmp_path / "plan.json"
+    plan_bytes = json.dumps(plan).encode()
+    plan_path.write_bytes(plan_bytes)
+    digest = hashlib.sha256(plan_bytes).hexdigest()
+    args = SimpleNamespace(approval="approved", operation_ref="release-test", directory=directory,
+                           plan=plan_path,
+                           infra_checkout=tmp_path / "infra", product_checkout=tmp_path / "product",
+                           product_python=tmp_path / "venv/bin/python")
+    monkeypatch.setattr(live, "verify_inputs", lambda state: None)
+    monkeypatch.setattr(release, "worker_commit", lambda: "e" * 40)
+
+    def launch(command, **kwargs):
+        state = release.read(directory / "state.json")
+        assert state["mode"] == "live" and state["status"] == "ready"
+        assert state["plan"] == plan and state["plan_sha256"] == digest
+        assert (directory / "approved-plan.json").read_bytes() == plan_bytes
+        assert state["approval"] == "approved" and state["reservation"] is None
+        assert state["worker_commit"] == "e" * 40
+        assert command == ["systemd-run", "--user", "--collect", "--unit", "ghostfolio-release-release-test",
+                           sys.executable, str(SCRIPT), "resume", str(directory)]
+
+    monkeypatch.setattr(release.subprocess, "run", launch)
+    release.start_live(args, plan, digest)
+    assert capsys.readouterr().out.strip() == "ghostfolio-release-release-test"
+
+
+@pytest.mark.parametrize("cleanup", [False, True])
+@pytest.mark.parametrize("exit_code,reason", [(1, "failed with status 1"), (3, "another owner")])
+def test_live_foreign_lease_refuses_publication_and_cleanup(tmp_path, monkeypatch, cleanup, exit_code, reason):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import release_labs as labs
+    import release_live as live
+    import release_run as release
+
+    state = {"infra_checkout": str(tmp_path / "infra/repo"), "operation_ref": "release-test",
+             "plan": release.make_plan(COMMIT, "v4.3.12-rc.1", "v4.3.11", PREVIOUS, "c" * 40),
+             "reservation": None, "pending": None, "completed": [], "status": "ready"}
+    calls = []
+
+    def foreign(command, **kwargs):
+        calls.append(command[2])
+        assert kwargs["env"]["LAB_LEASE_TOKEN_FILE"] == str(tmp_path / "lease-token")
+        assert "LAB_LEASE_ROOT" not in kwargs["env"]
+        return subprocess.CompletedProcess(command, exit_code, "", "")
+
+    monkeypatch.setenv("LAB_LEASE_ROOT", "/synthetic-foreign-root")
+    monkeypatch.setattr(labs, "verify_infra", lambda *args: None)
+    monkeypatch.setattr(labs.subprocess, "run", foreign)
+    monkeypatch.setattr(live, "verify_inputs", lambda state: None)
+    monkeypatch.setattr(live, "verify_release_access", lambda plan: None)
+    monkeypatch.setattr(live, "require_main", lambda plan: None)
+    monkeypatch.setattr(live, "verify_previous", lambda plan: None)
+    if cleanup:
+        with pytest.raises(RuntimeError, match=reason):
+            labs.release_lease(tmp_path, state)
+        assert calls == ["lease-check"]
+    else:
+        with pytest.raises(RuntimeError, match=reason):
+            live.supervise(tmp_path, state, release.PHASES, release.save, release.lab_attestation)
+        held = release.read(tmp_path / "state.json")
+        assert held["pending"] == "lease" and held["status"] == "held"
+        with pytest.raises(RuntimeError, match=reason):
+            live.supervise(tmp_path, held, release.PHASES, release.save, release.lab_attestation)
+        assert calls == ["lease-acquire", "lease-check"]
+
+
+def test_live_worker_uses_candidate_and_stopped_labs_before_promotion(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import release_live as live
+    import release_run as release
+    import release_rehearsal as rehearsal
+
+    plan = release.make_plan(COMMIT, "v4.3.12-rc.1", "v4.3.11", PREVIOUS, "c" * 40)
+    state = {"plan": plan, "pending": None, "reservation": None, "completed": [], "status": "ready",
+             "operation_ref": "release-test", "lab_evidence": "labs"}
+    calls = []
+    lease_id = "d" * 16
+    candidate_digest = "sha256:" + "e" * 64
+    native = {"amd64": "sha256:" + "f" * 64, "arm64": "sha256:" + "0" * 64}
+
+    def acquire(directory, state):
+        assert release.read(directory / "state.json")["pending"] == "lease"
+        calls.append("acquire")
+        return lease_id
+
+    def owned(directory, state):
+        assert state["reservation"] == lease_id
+        return lease_id
+
+    def create(state, tag, *flags):
+        pending = release.read(tmp_path / "state.json")["pending"]
+        if tag == plan["candidate"]:
+            assert pending == "candidate" and flags == ("--prerelease", "--latest=false")
+            calls.append("publish-candidate")
+        else:
+            assert tag == plan["stable"] and pending == "stable" and flags == ("--latest",)
+            assert "verify-attestation" in calls and calls.count("verify-stopped") == 4
+            calls.append("publish-stable")
+
+    def qualify(directory, state):
+        assert state["candidate_digest"] == candidate_digest
+        assert release.read(directory / "state.json")["pending"] == "labs"
+        (directory / "synthetic-services").mkdir()
+        release.save(directory / "synthetic-services/reservation.json", {"owner": lease_id, "status": "active"})
+        rehearsal.write_observation(directory, "labs", state, None, release.save)
+        calls.append("qualify")
+
+    def attestation(repository, tag, commit):
+        assert (repository, tag, commit) == (plan["repository"], plan["candidate"], COMMIT)
+        calls.append("verify-attestation")
+        return release.read(tmp_path / "lab-qualification.json")
+
+    monkeypatch.setattr(live, "verify_inputs", lambda state: None)
+    monkeypatch.setattr(live, "verify_release_access", lambda plan: None)
+    monkeypatch.setattr(live, "require_main", lambda plan: None)
+    monkeypatch.setattr(live, "verify_previous", lambda plan: None)
+    monkeypatch.setattr(live, "release_refs", lambda state: {})
+    monkeypatch.setattr(live, "acquire_lease", acquire)
+    monkeypatch.setattr(live, "owned_lease", owned)
+    monkeypatch.setattr(live, "release_lease", lambda *args: calls.append("release-lease"))
+    monkeypatch.setattr(live, "create_release", create)
+    monkeypatch.setattr(live, "observe_build", lambda state, tag, prerelease: 10 if prerelease else 20)
+    monkeypatch.setattr(live, "verify_candidate", lambda *args, **kwargs: (b"", candidate_digest, native))
+    monkeypatch.setattr(live, "run_qualification", qualify)
+    monkeypatch.setattr(live, "check_runner_binding", lambda *args: None)
+    monkeypatch.setattr(live, "lab_command", lambda *args: calls.append(args[2]))
+    monkeypatch.setattr(live, "candidate_qualification", attestation)
+    monkeypatch.setattr(live, "latest_release", lambda plan: plan["stable"])
+    monkeypatch.setattr(live, "same_digest", lambda reference, digest: calls.append((reference, digest)))
+    monkeypatch.setattr(live.subprocess, "run", lambda command, **kwargs: calls.append(command[2]))
+
+    live.supervise(tmp_path, state, release.PHASES, release.save, release.lab_attestation)
+    assert release.read(tmp_path / "state.json")["status"] == "complete"
+    assert calls == ["acquire", "publish-candidate", "qualify", "verify-stopped", "verify-stopped", "upload",
+                     "verify-attestation", "verify-stopped", "verify-stopped", "verify-attestation",
+                     "publish-stable", ("ghcr.io/flowcool/ghostfolio-ibkr-sync:4.3.12", candidate_digest),
+                     ("ghcr.io/flowcool/ghostfolio-ibkr-sync:latest", candidate_digest), "release-lease"]
+
+
+@pytest.mark.parametrize("completed_readback", [False, True])
+def test_live_pending_stable_uses_readback_without_resending(tmp_path, monkeypatch, completed_readback):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import release_live as live
+    import release_run as release
+
+    plan = release.make_plan(COMMIT, "v4.3.12-rc.1", "v4.3.11", PREVIOUS, "c" * 40)
+    state = {"plan": plan, "pending": "stable", "reservation": "d" * 16,
+             "completed": list(release.PHASES[:-1]), "status": "held", "candidate_digest": PREVIOUS}
+    calls = []
+    monkeypatch.setattr(live, "verify_inputs", lambda state: None)
+    monkeypatch.setattr(live, "owned_lease", lambda directory, state: state["reservation"])
+    monkeypatch.setattr(live, "validate_retained", lambda *args: None)
+    monkeypatch.setattr(live, "live_action", lambda *args: pytest.fail("A pending stable write must not be sent"))
+    monkeypatch.setattr(live, "release_lease", lambda *args: calls.append("release-lease"))
+
+    def observed(directory, state, phase, attest):
+        assert phase == "stable"
+        calls.append("readback")
+        if not completed_readback:
+            raise RuntimeError("Stable digest still differs")
+        return {"stable_digest": PREVIOUS, "latest_digest": PREVIOUS}
+
+    monkeypatch.setattr(live, "verify_phase", observed)
+    if not completed_readback:
+        with pytest.raises(RuntimeError, match="still differs"):
+            live.supervise(tmp_path, state, release.PHASES, release.save, release.lab_attestation)
+        assert calls == ["readback"]
+        assert release.read(tmp_path / "state.json")["pending"] == "stable"
+    else:
+        live.supervise(tmp_path, state, release.PHASES, release.save, release.lab_attestation)
+        assert calls == ["readback", "release-lease"]
+        assert release.read(tmp_path / "state.json")["status"] == "complete"

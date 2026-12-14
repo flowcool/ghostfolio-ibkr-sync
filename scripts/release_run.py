@@ -31,14 +31,14 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def make_plan(commit, candidate, previous_tag, previous_digest):
+def make_plan(commit, candidate, previous_tag, previous_digest, infra_commit=None):
     rc = RC_TAG.fullmatch(candidate)
     previous = STABLE_TAG.fullmatch(previous_tag)
     require(COMMIT.fullmatch(commit) and rc and previous and DIGEST.fullmatch(previous_digest),
             "Use a full commit, exact RC and stable tags and a rollback digest")
     require(tuple(map(int, rc.groups()[:3])) > tuple(map(int, previous.groups())),
             "The release must be newer than the previous stable release")
-    return {
+    plan = {
         "schema": 1,
         "repository": REPOSITORY,
         "commit": commit,
@@ -47,6 +47,10 @@ def make_plan(commit, candidate, previous_tag, previous_digest):
         "previous_tag": previous_tag,
         "previous_digest": previous_digest,
     }
+    if infra_commit is not None:
+        require(COMMIT.fullmatch(infra_commit), "Use a full Infra commit for a live release")
+        plan["infra_commit"] = infra_commit
+    return plan
 
 
 def verify_main_commit(commit):
@@ -64,15 +68,43 @@ def verify_main_commit(commit):
 def plan_from_file(path):
     raw = path.read_bytes()
     data = json.loads(raw)
-    expected = make_plan(*(data[key] for key in ("commit", "candidate", "previous_tag", "previous_digest")))
+    expected = make_plan(*(data[key] for key in ("commit", "candidate", "previous_tag", "previous_digest")),
+                         infra_commit=data.get("infra_commit"))
     require(data == expected, "The release plan differs from the supported plan")
     return expected, hashlib.sha256(raw).hexdigest()
 
 
-def live_eligibility():
-    # The canonical Infra runner accepts a nonempty operation reference. The
-    # runbook's Beads declaration and Docker inspection do not acquire a lease.
-    raise ValueError("Live start requires a shared atomic lab reservation enforced by all lab writers")
+def start_live(args, plan, digest):
+    from release_live import verify_inputs
+
+    require(plan.get("infra_commit") and args.infra_checkout and args.product_checkout and args.product_python,
+            "Live start requires a pinned Infra and product checkout for the shared atomic lab reservation")
+    require(args.operation_ref and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,62}", args.operation_ref),
+            "Live start requires the release operation reference")
+    paths = {field: str(getattr(args, field).resolve()) for field in ("infra_checkout", "product_checkout")}
+    paths["product_python"] = str(args.product_python.absolute())
+    directory = args.directory.resolve()
+    require(not any(directory.is_relative_to(Path(checkout)) for checkout in (
+        paths["infra_checkout"], paths["product_checkout"], Path(__file__).resolve().parents[1])),
+        "Keep the live release run outside all source checkouts")
+    state = {
+        "mode": "live", "plan": plan, "plan_sha256": digest, "approval": args.approval.strip(),
+        "status": "ready", "completed": [], "pending": None, "reservation": None,
+        "operation_ref": args.operation_ref, "lab_evidence": "labs",
+        "worker_commit": worker_commit(), **paths,
+    }
+    verify_inputs(state)
+    raw_plan = args.plan.read_bytes()
+    require(hashlib.sha256(raw_plan).hexdigest() == digest, "The approved release plan changed")
+    directory.mkdir(mode=0o700)
+    plan_path = directory / "approved-plan.json"
+    with os.fdopen(os.open(plan_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+        stream.write(raw_plan)
+        stream.flush()
+        os.fsync(stream.fileno())
+    save(directory / "state.json", state)
+    unit = "ghostfolio-release-" + args.operation_ref
+    launch(directory, unit)
 
 
 def read(path):
@@ -332,17 +364,38 @@ def release_status(directory, state):
     return dict(state, status="interrupted")
 
 
+def launch(directory, unit):
+    subprocess.run([
+        "systemd-run", "--user", "--collect", "--unit", unit,
+        sys.executable, str(Path(__file__).resolve()), "resume", str(directory),
+    ], check=True, timeout=30)
+    print(unit)
+
+
+def worker_commit():
+    root = Path(__file__).resolve().parents[1]
+    revision = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True, timeout=15).strip()
+    status = subprocess.check_output(["git", "-C", str(root), "status", "--porcelain"],
+                                     text=True, timeout=15)
+    require(not status and COMMIT.fullmatch(revision), "Use a clean committed release worker checkout")
+    return revision
+
+
 def arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser("plan")
     for option in ("commit", "candidate", "previous-tag", "previous-digest"):
         plan.add_argument("--" + option, required=True)
+    plan.add_argument("--infra-commit")
     start = commands.add_parser("start")
     start.add_argument("plan", type=Path)
     start.add_argument("directory", type=Path)
     start.add_argument("--approval", required=True)
     start.add_argument("--plan-sha256", required=True)
+    for option in ("infra-checkout", "product-checkout", "product-python"):
+        start.add_argument("--" + option, type=Path)
+    start.add_argument("--operation-ref")
     rehearsal = commands.add_parser("rehearse")
     rehearsal.add_argument("plan", type=Path)
     rehearsal.add_argument("directory", type=Path)
@@ -356,7 +409,7 @@ def main(argv=None):
     args = arguments(argv)
     try:
         if args.command == "plan":
-            plan = make_plan(args.commit, args.candidate, args.previous_tag, args.previous_digest)
+            plan = make_plan(args.commit, args.candidate, args.previous_tag, args.previous_digest, args.infra_commit)
             verify_main_commit(plan["commit"])
             print(json.dumps(plan, indent=2))
         elif args.command == "rehearse":
@@ -365,19 +418,31 @@ def main(argv=None):
             initialize(directory, plan)
             if args.detached:
                 unit = read(directory / "state.json")["operation_ref"]
-                subprocess.run([
-                    "systemd-run", "--user", "--collect", "--unit", unit,
-                    sys.executable, str(Path(__file__).resolve()), "resume", str(directory),
-                ], check=True, timeout=30)
-                print(unit)
+                launch(directory, unit)
             else:
                 supervise(directory)
         elif args.command == "resume":
-            supervise(args.directory)
+            directory = args.directory.resolve()
+            if read(directory / "state.json").get("mode") == "live":
+                from release_live import supervise as supervise_live
+
+                with worker_lock(directory):
+                    state = read(directory / "state.json")
+                    require(worker_commit() == state["worker_commit"], "Release worker checkout changed")
+                    plan, digest = plan_from_file(directory / "approved-plan.json")
+                    require(plan == state["plan"] and digest == state["plan_sha256"],
+                            "Retained release state differs from the approved plan")
+                    supervise_live(directory, state, PHASES, save, lab_attestation)
+            else:
+                supervise(directory)
         elif args.command in ("status", "reconcile"):
             state = read(args.directory / "state.json")
             if args.command == "status":
                 result = release_status(args.directory, state)
+            elif state.get("mode") == "live":
+                from release_labs import recover
+
+                result = recover(args.directory.resolve(), state)
             else:
                 result = read_lab_recovery(args.directory, state)
             print(json.dumps(result, sort_keys=True))
@@ -385,7 +450,7 @@ def main(argv=None):
             plan, digest = plan_from_file(args.plan)
             require(digest == args.plan_sha256 and args.approval.strip(), "Approval must bind the exact plan hash")
             verify_main_commit(plan["commit"])
-            live_eligibility()
+            start_live(args, plan, digest)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError, yaml.YAMLError) as error:
         print(str(error), file=sys.stderr)
         return 2
