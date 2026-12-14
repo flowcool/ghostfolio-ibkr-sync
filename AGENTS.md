@@ -82,9 +82,10 @@ your own project. This project: `ghostfolio-ibkr-sync`.
   or a major dependency or base image. Connectors run the empty and golden
   Ghostfolio labs. Recipes and the engine run an isolated collector lab with
   synthetic fixtures. Other PRs need CI only.
-- **Lab gate at release.** Every release passes the same lab scenarios on its
-  exact digest. Promote that digest without a rebuild. Reuse the pre-merge proof
-  when the digest is identical.
+- **Lab gate at release.** Every release passes the empty and golden labs on its
+  exact digest. Use the activity-correction-review spec to select the scenarios.
+  Promote that digest without a rebuild. Reuse pre-merge proof when the digest
+  and required scenarios are identical.
 
 ## Working mode: fast-track
 
@@ -110,7 +111,10 @@ This mode replaces the global per-step ceremony. The invariants above still appl
   scenarios for that new digest. The gate does not block image publication.
   Keep lab credentials separate from
   production; a production token must not authenticate to either lab. Stop both
-  instances after every run. Operational details live
+  instances after every run. Run full correction qualification by default.
+  Use the shorter regression only after the runner and release path can verify
+  the evidence required in [the release guide](docs/releasing.md#activity-review-qualification).
+  Operational details live
   in the shared knowledge concept `operations/ghostfolio/connector-lab.md`;
   executable commands remain versioned in the infra repository.
 - **Continue authorized work.** Continue through approved implementation, review and release preparation. Reuse the owning item and valid evidence. Split work only for an independent deliverable, repository boundary or new authorization. No mandatory soak, duration or daily-cycle count gates a release. Stable publication and production actions need their recorded GO.
