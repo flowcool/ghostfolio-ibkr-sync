@@ -532,6 +532,7 @@ def convert_dividend_actions(dividend: DividendGroup, ghost_account_id: str,
                              report_dividends: Sequence[DividendGroup] = (),
                              outcome: RunOutcome | None = None, *,
                              allow_bonus_corroboration: bool = False,
+                             historical_review: bool = False,
                              ) -> tuple[list[Activity], bool]:
     """Prepare the complete historical group; never expose a partial proposal.
 
@@ -556,7 +557,8 @@ def convert_dividend_actions(dividend: DividendGroup, ghost_account_id: str,
             continue
         corroborated = _corroborated_bonus_quantity(part, parts) if allow_bonus_corroboration else None
         activity = convert_dividend_to_activity(part, ghost_account_id, mapping, unmapped, outcome=outcome,
-                                                corroborated_bonus_quantity=corroborated)
+                                                corroborated_bonus_quantity=corroborated,
+                                                historical_review=historical_review)
         if activity is None:
             return [], True
         row = part["payments"][0]
@@ -569,7 +571,8 @@ def convert_dividend_actions(dividend: DividendGroup, ghost_account_id: str,
 def convert_dividend_to_activity(dividend: DividendGroup, ghost_account_id: str,
                                  mapping: Mapping[str, str], unmapped: Unmapped,
                                  outcome: RunOutcome | None = None, *,
-                                 corroborated_bonus_quantity: Decimal | None = None) -> Activity | None:
+                                 corroborated_bonus_quantity: Decimal | None = None,
+                                 historical_review: bool = False) -> Activity | None:
     """Convert a parse_cash_dividends() entry to a Ghostfolio DIVIDEND activity.
 
     Returns None if the dividend cannot be processed.
@@ -617,8 +620,11 @@ def convert_dividend_to_activity(dividend: DividendGroup, ghost_account_id: str,
 
     quantity = corroborated_bonus_quantity
     if quantity is None:
-        quantity = dividend_structured_quantity(dividend, outcome=outcome)
+        quantity = dividend_structured_quantity(dividend, quiet=historical_review, outcome=outcome)
     if quantity is None:
+        if historical_review:
+            log.info("Dividend %s %s: not eligible for historical review without valid structured quantity evidence",
+                     ibkr_symbol, dividend["date"])
         return None
     qty = float(quantity)
     if not isfinite(qty) or qty <= 0:

@@ -486,7 +486,7 @@ def source_events(xml: str, source: str, destination: str,
                 if row.get("accountId") != source:
                     raise RuntimeError("Review dividend account mismatch")
                 format_versioned_activity_identity(source, "DIVIDEND", row.get("actionID", ""))
-            payloads, ok = convert_dividend_actions(group, destination, mapping, {}, groups)
+            payloads, ok = convert_dividend_actions(group, destination, mapping, {}, groups, historical_review=True)
             if not ok:
                 continue
             for payload in payloads:
