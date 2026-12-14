@@ -14,7 +14,8 @@ import yaml
 from release_rehearsal import LABS
 
 LEASE_CONTRACT = "d962e1eb45566966aa4b9776684363f98de54f7d"
-LAB_SCRIPT = Path("stacks/a/ghostfolio-lab/ghostfolio/scripts/lab.py")
+LAB_STACKS = Path("stacks/a")
+LAB_SCRIPT = Path("ghostfolio/scripts/lab.py")
 QUALIFICATION_SCRIPT = Path("scripts/ghostfolio/qualify_ibkr_corrections.py")
 GIT_ORIGIN = "https://github.com/flowcool/mylittlemess.git"
 
@@ -36,23 +37,29 @@ def verify_infra(root, revision):
         )
         if result.returncode:
             raise RuntimeError("Pinned Infra revision must be on main and include the shared lease contract")
-    for relative in (LAB_SCRIPT, QUALIFICATION_SCRIPT):
+    entrypoints = (LAB_STACKS / instance.removeprefix("a-") / LAB_SCRIPT for instance in LABS.values())
+    for relative in (*entrypoints, QUALIFICATION_SCRIPT):
         path = root / relative
         if not path.is_file() or path.resolve() != path:
             raise RuntimeError("Pinned Infra script path is missing or redirected")
 
 
-def lab_command(directory, state, command, *args):
+def lab_command(directory, state, command, *args, instance=None):
     root = Path(state["infra_checkout"])
     verify_infra(root, state["plan"]["infra_commit"])
+    stack = root / LAB_STACKS / (instance or LABS["empty"]).removeprefix("a-")
+    if instance is not None:
+        if instance not in LABS.values():
+            raise RuntimeError("The command must target a canonical lab")
+        args = ("--instance", instance, *args)
     env = os.environ.copy()
     env.pop("LAB_LEASE_ROOT", None)
     env.pop("LAB_LEASE_TOKEN_FILE", None)
     if command != "lease-status":
         env["LAB_LEASE_TOKEN_FILE"] = str(directory / "lease-token")
     result = subprocess.run(
-        [sys.executable, str(root / LAB_SCRIPT), command, *args],
-        cwd=root / "stacks/a/ghostfolio-lab", env=env, capture_output=True, text=True, timeout=180,
+        [sys.executable, str(stack / LAB_SCRIPT), command, *args],
+        cwd=stack, env=env, capture_output=True, text=True, timeout=180,
     )
     if result.returncode == 3:
         raise RuntimeError("One or both shared Ghostfolio labs have another owner")

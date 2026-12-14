@@ -119,7 +119,7 @@ def verify_labs(directory, state, lab_attestation, *, released=False):
     if not released:
         lease_id = owned_lease(directory, state)
         for instance in LABS.values():
-            lab_command(directory, state, "verify-stopped", "--instance", instance)
+            lab_command(directory, state, "verify-stopped", instance=instance)
     return lab_attestation(directory, state, {"lease": lease_id, "stopped": list(LABS.values())})
 
 

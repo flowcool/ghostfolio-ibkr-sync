@@ -317,6 +317,29 @@ def test_live_foreign_lease_refuses_publication_and_cleanup(tmp_path, monkeypatc
         assert calls == ["lease-acquire", "lease-check"]
 
 
+def test_live_stopped_proof_uses_each_instances_canonical_entrypoint(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import release_labs as labs
+    import release_live as live
+
+    root = tmp_path / "repo"
+    state = {"infra_checkout": str(root), "plan": {"infra_commit": "c" * 40}, "reservation": "d" * 16}
+    calls = []
+
+    def observe(command, **kwargs):
+        calls.append((Path(command[1]), kwargs["cwd"], command[2:]))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(labs, "verify_infra", lambda *args: None)
+    monkeypatch.setattr(labs.subprocess, "run", observe)
+    monkeypatch.setattr(live, "check_runner_binding", lambda *args: None)
+    monkeypatch.setattr(live, "owned_lease", lambda directory, state: state["reservation"])
+    live.verify_labs(tmp_path, state, lambda directory, state, observations: None)
+    stacks = [root / "stacks/a" / name for name in ("ghostfolio-lab", "ghostfolio-lab-golden")]
+    assert calls == [(stack / "ghostfolio/scripts/lab.py", stack,
+                      ["verify-stopped", "--instance", "a-" + stack.name]) for stack in stacks]
+
+
 def test_live_worker_uses_candidate_and_stopped_labs_before_promotion(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(SCRIPT.parent))
     import release_live as live
@@ -376,7 +399,7 @@ def test_live_worker_uses_candidate_and_stopped_labs_before_promotion(tmp_path, 
     monkeypatch.setattr(live, "verify_candidate", lambda *args, **kwargs: (b"", candidate_digest, native))
     monkeypatch.setattr(live, "run_qualification", qualify)
     monkeypatch.setattr(live, "check_runner_binding", lambda *args: None)
-    monkeypatch.setattr(live, "lab_command", lambda *args: calls.append(args[2]))
+    monkeypatch.setattr(live, "lab_command", lambda *args, **kwargs: calls.append(args[2]))
     monkeypatch.setattr(live, "candidate_qualification", attestation)
     monkeypatch.setattr(live, "latest_release", lambda plan: plan["stable"])
     monkeypatch.setattr(live, "same_digest", lambda reference, digest: calls.append((reference, digest)))
