@@ -15,7 +15,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, DecimalException
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 
@@ -51,6 +51,8 @@ class Event(TypedDict):
     isins: list[str]
     held: bool
     conclusions: dict[str, str]
+    sha256: NotRequired[str]
+    reviewed: NotRequired[bool]
 
 
 class Inventory(TypedDict):
@@ -58,6 +60,7 @@ class Inventory(TypedDict):
     sha256: str
     period: list[str]
     section_present: bool
+    section_valid: bool
     account_held: bool
     events: dict[str, Event]
     trades: list[dict[str, str]]
@@ -113,6 +116,7 @@ def inventory(xml: str, source: str) -> Inventory:
         or len(list(statement.iter("CorporateAction")))
         != (len(list(section.iter("CorporateAction"))) if section is not None else 0)
     )
+    section_valid = not unbounded
     for key, rows in sorted(grouped.items()):
         events[key] = event_inventory(rows)
         if any(
@@ -125,6 +129,7 @@ def inventory(xml: str, source: str) -> Inventory:
         "sha256": hashlib.sha256(xml.encode()).hexdigest(),
         "period": period,
         "section_present": section is not None,
+        "section_valid": section_valid,
         "account_held": unbounded,
         "events": events,
         "trades": [dict(row.attrib) for row in statement.iter("Trade")],
@@ -743,6 +748,16 @@ def maintain_reports(store: Store, mapping: dict[str, str], dates: dict[tuple[st
                            if record["binding"]["source"] == source
                            for identity in acquisition_summary(record)["dependencies"]["identities"]}
                   for source in sources}
+    for key, record in candidates.items():
+        if acquisition_summary(record)["events"]:
+            report = read_report(store, key, record["binding"])
+            scope = identities[report["source"]]
+            scope.update("symbol:" + row["underlyingSymbol"]
+                         for event in report["events"].values() for row in event["rows"]
+                         if row.get("underlyingSymbol"))
+            scope.update("conid:" + row["underlyingConid"]
+                         for event in report["events"].values() for row in event["rows"]
+                         if row.get("underlyingConid") not in (None, "", "0"))
     for scope in identities.values():
         symbols = {value.removeprefix("symbol:") for value in scope if value.startswith("symbol:")}
         symbols.update(mapping[value.removeprefix("isin:")] for value in scope
@@ -904,19 +919,19 @@ class DateProof(TypedDict):
     bytes: bytes
 
 
-def load_date_proofs(filename: str | None) -> dict[tuple[str, str], DateProof]:
-    """Read operator-verified facts, never acknowledgments or approval flags."""
+def load_evidence(filename: str | None) -> tuple[dict[tuple[str, str], DateProof], dict[tuple[str, str], str]]:
+    """Read date proofs and reporting-only review bindings from one snapshot."""
     if not filename:
-        return {}
+        return {}, {}
     path = Path(filename).absolute()
     private_directory(path.parent)
     safe_path(path, [])
     document = read_yaml(path.read_bytes())
     if (
-        set(document) != {"version", "events"}
-        or type(document["version"]) is not int
+        set(document) - {"version", "events", "reviewed"}
+        or type(document.get("version")) is not int
         or document["version"] != 1
-        or not isinstance(document["events"], dict)
+        or not isinstance(document.get("events"), dict)
     ):
         raise RuntimeError("Invalid corporate-action date evidence")
     result: dict[tuple[str, str], DateProof] = {}
@@ -930,7 +945,18 @@ def load_date_proofs(filename: str | None) -> dict[tuple[str, str], DateProof]:
                 log.error("Invalid corporate-action date evidence for source=%r action=%r",
                           source, action if isinstance(action, str) else None)
                 raise
-    return result
+    reviews: dict[tuple[str, str], str] = {}
+    reviewed = document.get("reviewed", {})
+    if isinstance(reviewed, dict):
+        for source, events in reviewed.items():
+            if not isinstance(source, str) or not source or not isinstance(events, dict):
+                continue
+            for action, entry in events.items():
+                if (isinstance(action, str) and action and isinstance(entry, dict)
+                        and set(entry) == {"sha256"} and isinstance(entry["sha256"], str)
+                        and re.fullmatch(r"[a-f0-9]{64}", entry["sha256"])):
+                    reviews[(source, action)] = entry["sha256"]
+    return result, reviews
 
 
 def _load_date_proof(path: Path, action: object, proof: Any) -> DateProof:
@@ -950,19 +976,23 @@ def _load_date_proof(path: Path, action: object, proof: Any) -> DateProof:
         if (
             url.scheme != "https"
             or not url.hostname
-            or url.username
-            or url.password
-            or url.fragment
-            or url.query
+            or url.username is not None
+            or url.password is not None
+            or "#" in proof["source_url"]
         ):
             raise ValueError
     except ValueError:
         raise RuntimeError(
             "Invalid official corporate-action date/source"
         ) from None
-    original = path.parent / proof["document"]
-    private_directory(original.parent)
+    relative = Path(proof["document"])
+    if relative.is_absolute() or ".." in relative.parts:
+        raise RuntimeError("Corporate-action document must stay inside the evidence directory")
+    original = path.parent / relative
     safe_path(original, [path])
+    if not original.resolve().is_relative_to(path.parent.resolve()):
+        raise RuntimeError("Corporate-action document must stay inside the evidence directory")
+    private_directory(original.parent)
     data = original.read_bytes()
     if not data or hashlib.sha256(data).hexdigest() != proof["sha256"]:
         raise RuntimeError("Corporate-action official document digest changed")
@@ -1001,6 +1031,8 @@ def source_chain(
         for key, event in events.items()
         if any(mapping.get(isin) == symbol for isin in event["isins"])
     }
+    if any("temporary_instrument" in event["reasons"] for event in related.values()):
+        raise RuntimeError("temporary_instrument")
     if not related or any(key not in dates for key in related):
         raise RuntimeError("effective_date_unproven")
     ordered = sorted(related, key=lambda key: (dates[key], key))
@@ -1207,6 +1239,63 @@ class Decision(TypedDict):
     findings: dict[str, Event]
     dates: dict[str, str]
     normalized: set[str]
+    account_guard: NotRequired[bool]
+
+
+def event_digest(rows: list[dict[str, str]]) -> str:
+    """Hash the exact set of source rows, without enrichment or cached conclusions."""
+    canonical = sorted({tuple(sorted(row.items())) for row in rows})
+    return fingerprint([dict(row) for row in canonical])
+
+
+def apply_event_reviews(
+    decision: Decision, reports: list[Inventory], source: str, reviews: dict[tuple[str, str], str],
+) -> None:
+    rows_by_event: dict[str, list[dict[str, str]]] = defaultdict(list)
+    unverifiable = set()
+    for report in reports:
+        if report["source"] == source:
+            if not report["section_valid"]:
+                unverifiable.update(report["events"])
+            for key, event in report["events"].items():
+                rows_by_event[key].extend(event["rows"])
+    for key, event in decision["findings"].items():
+        rows = rows_by_event[key]
+        if rows and all(row.get("accountId") == source and row.get("actionID") == key for row in rows):
+            event["sha256"] = event_digest(rows)
+            event["reviewed"] = (event["held"] and key not in unverifiable
+                                 and reviews.get((source, key)) == event["sha256"])
+
+
+def temporary_instruments(
+    reports: list[Inventory], source: str, event: Event,
+) -> list[str | None]:
+    """Return one verified listed ISIN (or unknown) per temporary leg."""
+    underlying: list[str | None] = []
+    for row in event["rows"]:
+        symbol = row.get("underlyingSymbol")
+        conid = row.get("underlyingConid", "").strip()
+        if conid == "0":
+            conid = ""
+        marked = row.get("listingExchange") == "CORPACT" or bool(conid and conid != row.get("conid"))
+        if not symbol and not marked:
+            continue
+        matches = {
+            (item["conid"], item["isin"])
+            for report in reports if report["source"] == source
+            for item in (*report["trades"], *report["positions"])
+            if item.get("accountId") == source
+            and (item.get("symbol") == symbol if symbol else bool(conid))
+            and item.get("listingExchange") != "CORPACT"
+            and item.get("assetCategory") in (None, "", "STK")
+            and item.get("conid") and item["conid"] != row.get("conid")
+            and (not conid or item["conid"] == conid)
+            and item.get("isin") and item["isin"] != row.get("isin")
+        }
+        if marked or (matches and symbol != row.get("symbol")):
+            isins = {isin for _, isin in matches}
+            underlying.append(next(iter(isins)) if len(isins) == 1 else None)
+    return underlying
 
 
 def merge_event_rows(
@@ -1340,6 +1429,15 @@ def decide(
     held: set[str] = set()
     effective: dict[str, Fraction] = {}
     normalized: set[str] = set()
+    aliases: dict[str, set[str]] = defaultdict(set)
+    if events and snapshot is not None:
+        for row in snapshot.get("activities", []):
+            profile = row_profile(row)
+            isin, symbol = profile.get("isin"), profile.get("symbol")
+            if (row.get("accountId") == target and profile.get("dataSource") == "YAHOO"
+                    and profile.get("isActive") is not False and activity_is_active(row)
+                    and isinstance(isin, str) and isin and isinstance(symbol, str) and symbol):
+                aliases[isin].add(symbol)
     transaction_events: dict[str, str] = {}
     for key, event in events.items():
         for row in event["rows"]:
@@ -1353,11 +1451,20 @@ def decide(
                     "changed_event_identity"
                 )
             transaction_events[transaction] = key
+    for event in events.values():
+        underlying = temporary_instruments(reports, source, event)
+        if underlying:
+            event["isins"] = sorted(set(event["isins"]) | {isin for isin in underlying if isin is not None})
+            event["reasons"].append("temporary_instrument")
+            if None in underlying:
+                event["reasons"].append("underlying_identity_unproven")
+                account_held = True
     for key, event in events.items():
+        temporary = "temporary_instrument" in event["reasons"]
         symbols = {mapping[isin] for isin in event["isins"] if isin in mapping}
-        transition = len(event["isins"]) > 1 or any(
+        transition = not temporary and (len(event["isins"]) > 1 or any(
             row.get("type") == "RS" for row in event["rows"]
-        )
+        ))
         if not event["isins"] or (
             transition and any(isin not in mapping for isin in event["isins"])
         ):
@@ -1480,10 +1587,6 @@ def decide(
                             raise RuntimeError("profile_wide_ratio_unproven")
                 event["conclusions"]["identity"] = "observed_agreement"
                 event["conclusions"]["quantity"] = "observed_agreement"
-                # Full lot cost/date matching is independent from unit safety.
-                event["conclusions"]["history"] = history_conclusion(
-                    reports, snapshot, symbol, target, qualified_mapping
-                )
                 effective[symbol] = actual
                 if not native:
                     normalized.add(symbol)
@@ -1512,12 +1615,14 @@ def decide(
         event["reasons"] = sorted(reasons)
         event["held"] = bool(reasons)
         if event["held"]:
+            event["symbols"] = sorted(set(event["symbols"]).union(*(aliases[isin] for isin in event["isins"])))
             held.update(event["symbols"])
     # A held event dominates any other event sharing that profile.
     for symbol in held:
         effective.pop(symbol, None)
     return {
         "account_held": account_held,
+        "account_guard": any(not report["section_valid"] for report in reports),
         "symbols": held,
         "effective": effective,
         "findings": events,
@@ -1526,24 +1631,31 @@ def decide(
     }
 
 
-def candidate_held(decision: Decision, activity: dict[str, Any]) -> bool:
+def candidate_held(decision: Decision, activity: dict[str, Any], isin: str | None = None) -> bool:
     if activity.get("type") not in ("BUY", "SELL"):
         return False
     symbol = activity.get("symbol")
     if decision["account_held"] or symbol in decision["symbols"]:
         return True
+    return bool(candidate_event_holds(decision, activity, isin))
+
+
+def candidate_event_holds(decision: Decision, activity: dict[str, Any], isin: str | None) -> set[str]:
+    if activity.get("type") not in ("BUY", "SELL"):
+        return set()
+    symbol = activity.get("symbol")
     # Any boundary-day candidate is ambiguous. Already-normalized histories
     # cannot accept unmatched earlier raw units, even with current agreement.
     day = str(activity.get("date", ""))[:10]
+    held = set()
     for key, event in decision["findings"].items():
-        if symbol not in event["symbols"]:
+        if symbol not in event["symbols"] and isin not in event["isins"]:
             continue
         effective = decision["dates"].get(key)
-        if effective is None or day == effective:
-            return True
-        if symbol in decision["normalized"] and day < effective:
-            return True
-    return False
+        if (event["held"] or effective is None or day == effective
+                or (day < effective and decision["normalized"].intersection(event["symbols"]))):
+            held.add(key)
+    return held
 
 
 def publish_findings(
@@ -1626,15 +1738,17 @@ def plan_notifications(
             )
     records: dict[str, Any] = {}
     for source, decision in decisions.items():
-        if decision["account_held"]:
+        if decision.get("account_guard", decision["account_held"]):
             key = fingerprint([source, "account_hold"])
             records[key] = {"fingerprint": fingerprint(["account_hold"]), "held": True}
-        elif fingerprint([source, "account_hold"]) in previous:
+        elif not decision["account_held"] and fingerprint([source, "account_hold"]) in previous:
             records[fingerprint([source, "account_hold"])] = {
                 "fingerprint": fingerprint(["account_resumed"]),
                 "held": False,
             }
         for event_key, event in decision["findings"].items():
+            if event.get("reviewed"):
+                continue
             key = fingerprint([source, event_key])
             records[key] = {"fingerprint": fingerprint(event), "held": event["held"]}
     counts = {"active_holds": 0, "changed_findings": 0, "resumptions": 0}
@@ -1663,10 +1777,11 @@ def prepare_notifications(
     outcome: RunOutcome, filename: str | None, decisions: dict[str, Decision]
 ) -> None:
     for source, decision in decisions.items():
-        if decision["account_held"]:
+        if decision.get("account_guard", decision["account_held"]):
             record_action(outcome, "corporate_action", f"{source}:account_hold")
         for event_key, event in decision["findings"].items():
-            if event["held"] or event["conclusions"].get("history") == "bounded_cost_dates_differ":
+            if ((event["held"] and not event.get("reviewed"))
+                    or event["conclusions"].get("history") == "bounded_cost_dates_differ"):
                 record_action(outcome, "corporate_action", f"{source}:{event_key}")
                 log.warning("Corporate-action user action: source=%s event=%s; reasons=%s; "
                             "conclusions=%s; state container path=%s; inspect source/destination proof; "
