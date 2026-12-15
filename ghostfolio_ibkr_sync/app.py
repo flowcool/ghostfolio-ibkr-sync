@@ -867,11 +867,9 @@ def _run_configured_sync(config: dict[str, Any], outcome: RunOutcome) -> int:
         else:
             record_failure(outcome, "ghost_startup", "activities_unavailable")
         return 1
-    dividend_count = (len(positions["dividend_evidence"]) if "dividend_evidence" in positions
-                      else len(existing_dividend_comments))
     log.info("Found %d existing trade activities, %d existing dividend activities and "
              "%d versioned identities in Ghostfolio",
-             len(existing_trade_ids), dividend_count,
+             len(existing_trade_ids), positions.get("dividend_activity_count", 0),
              len(positions.get("versioned_identities", set())))
 
     # Reparse retained bytes and reconcile before review can dispatch any PUT.
@@ -1041,11 +1039,22 @@ def refresh_corporate_decisions(config: dict[str, Any], mapping: dict[str, str],
             continue
         try:
             evidence: dict[str, dict[str, Any]] = {}
+            symbols_with_date_proof: set[str] = set()
+            for report in reports:
+                for key, event in report["events"].items():
+                    if (source, key) in proofs:
+                        # A dated event can become eligible after its retained rows are merged.
+                        symbols_with_date_proof.update(event["symbols"])
+                        symbols_with_date_proof.update(mapping[isin] for isin in event["isins"] if isin in mapping)
             symbols = {symbol for report in reports for event in report["events"].values()
                        if not set(event["reasons"]) - {"before_quantity_unproven", "effective_date_unproven"}
                        for row in event["rows"]
                        if (symbol := resolve_symbol(row.get("isin"), row.get("symbol"), mapping))}
             for symbol in sorted(symbols):
+                # The read would URL-encode the symbol even if the event lacks date proof.
+                if symbol not in symbols_with_date_proof:
+                    symbol.encode("utf-8")
+                    continue
                 try:
                     evidence[symbol] = ghost_corporate_evidence(config, symbol)
                 except (RuntimeError, requests.RequestException):

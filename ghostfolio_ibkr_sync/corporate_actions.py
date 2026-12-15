@@ -924,46 +924,55 @@ def load_date_proofs(filename: str | None) -> dict[tuple[str, str], DateProof]:
         if not isinstance(source, str) or not source or not isinstance(events, dict):
             raise RuntimeError("Invalid corporate-action date binding")
         for action, proof in events.items():
-            if (
-                not isinstance(action, str)
-                or not action
-                or not isinstance(proof, dict)
-                or set(proof) != {"effective_date", "source_url", "document", "sha256"}
-                or not all(isinstance(v, str) and v for v in proof.values())
-            ):
-                raise RuntimeError("Invalid corporate-action date record")
             try:
-                parsed = date.fromisoformat(proof["effective_date"])
-                if parsed.isoformat() != proof["effective_date"]:
-                    raise ValueError
-                url = urlsplit(proof["source_url"])
-                if (
-                    url.scheme != "https"
-                    or not url.hostname
-                    or url.username
-                    or url.password
-                    or url.fragment
-                    or url.query
-                ):
-                    raise ValueError
-            except ValueError:
-                raise RuntimeError(
-                    "Invalid official corporate-action date/source"
-                ) from None
-            original = path.parent / proof["document"]
-            private_directory(original.parent)
-            safe_path(original, [path])
-            data = original.read_bytes()
-            if not data or hashlib.sha256(data).hexdigest() != proof["sha256"]:
-                raise RuntimeError("Corporate-action official document digest changed")
-            result[(source, action)] = {
-                "effective_date": proof["effective_date"],
-                "source_url": proof["source_url"],
-                "sha256": proof["sha256"],
-                "document": str(original.absolute()),
-                "bytes": data,
-            }
+                result[(source, action)] = _load_date_proof(path, action, proof)
+            except (RuntimeError, OSError, ValueError):
+                log.error("Invalid corporate-action date evidence for source=%r action=%r",
+                          source, action if isinstance(action, str) else None)
+                raise
     return result
+
+
+def _load_date_proof(path: Path, action: object, proof: Any) -> DateProof:
+    if (
+        not isinstance(action, str)
+        or not action
+        or not isinstance(proof, dict)
+        or set(proof) != {"effective_date", "source_url", "document", "sha256"}
+        or not all(isinstance(v, str) and v for v in proof.values())
+    ):
+        raise RuntimeError("Invalid corporate-action date record")
+    try:
+        parsed = date.fromisoformat(proof["effective_date"])
+        if parsed.isoformat() != proof["effective_date"]:
+            raise ValueError
+        url = urlsplit(proof["source_url"])
+        if (
+            url.scheme != "https"
+            or not url.hostname
+            or url.username
+            or url.password
+            or url.fragment
+            or url.query
+        ):
+            raise ValueError
+    except ValueError:
+        raise RuntimeError(
+            "Invalid official corporate-action date/source"
+        ) from None
+    original = path.parent / proof["document"]
+    private_directory(original.parent)
+    safe_path(original, [path])
+    data = original.read_bytes()
+    if not data or hashlib.sha256(data).hexdigest() != proof["sha256"]:
+        raise RuntimeError("Corporate-action official document digest changed")
+    return {
+        "effective_date": proof["effective_date"],
+        "source_url": proof["source_url"],
+        "sha256": proof["sha256"],
+        "document": str(original.absolute()),
+        "bytes": data,
+    }
 
 
 def native_version_supported(value: object) -> bool:

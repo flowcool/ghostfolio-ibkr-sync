@@ -36,8 +36,9 @@ Other accounts and independent cash keep their guards.
 An uncertain financial write still blocks the whole account.
 
 Set `CORPORATE_ACTION_STATE_FILE` in a persistent directory owned by the container user.
-Use mode `0750` for the directory and `0640` for files (group read lets a backup group read them; the runtime umask is `027`).
-Mount the directory, not one file. Keep it private and back it up with input evidence.
+Use mode `0750` for directories and `0640` for files. These modes give the backup group read access.
+Existing `0700` directories and `0600` files remain valid. Keep group write and all access for others disabled.
+Mount the directory. Back it up with the input evidence.
 
 The companion `.evidence/` directory stores complete, immutable reports.
 Each report binds the source account, query, period, mapping fingerprint and hashes.
@@ -128,16 +129,17 @@ An empty or missing Ghostfolio holding cannot prove a closed source chain.
 
 ### Native splits, notifications and recovery
 
-Native split evidence requires:
+Connector 4.4.0 added support for native forward-split evidence from a non-admin Ghostfolio user.
+Native forward-split evidence requires:
 
-- Authenticated stable Ghostfolio **3.91.0+**.
+- An authenticated read from stable Ghostfolio **3.103.0 or later**.
 - Complete profile split reads and exact effective quantities.
 - User-wide holdings that match the complete visible account composition. No quantity residue is accepted.
-- `readMarketData`, or `readMarketDataOfOwnAssetProfile` for an owned profile.
-  Administrator access is not required.
 
-Non-admin reads still need image-backed qualification.
-Until then, native evidence cannot serve as release proof.
+If the profile read returns HTTP 403, the connector reads the authenticated asset endpoint.
+If the profile omits the unchanged ISIN, provide a unique explicit ISIN-to-Yahoo mapping.
+The connector also needs an exact match between a pre-split destination BUY and a retained source trade.
+Native reverse-split evidence remains unresolved.
 The connector never registers splits, remaps identifiers, creates action cash or repairs history.
 
 Logs show detailed findings every run.

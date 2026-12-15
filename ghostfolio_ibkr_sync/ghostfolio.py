@@ -326,7 +326,8 @@ def index_existing_activities(data: dict[str, Any], *, dry_run: bool = False,
     dividend_comments = set()
     positions: dict[str, Any] = {"qty": defaultdict(float), "isin_symbols": defaultdict(set),
                  "manual_sells": defaultdict(list), "manual_buys": defaultdict(list),
-                 "dividend_dates": defaultdict(list), "versioned_identities": set(),
+                 "dividend_dates": defaultdict(list), "dividend_activity_count": 0,
+                 "versioned_identities": set(),
                  "versioned_dividend_context": defaultdict(list)}
 
     activities = data.get("activities", [])
@@ -351,6 +352,8 @@ def index_existing_activities(data: dict[str, Any], *, dry_run: bool = False,
         positions["dividend_evidence"] = []
 
     for index, order in enumerate(activities):
+        if order.get("type") == "DIVIDEND":
+            positions["dividend_activity_count"] += 1
         raw_comment = order.get("comment")
         if raw_comment is not None and not isinstance(raw_comment, str):
             raise RuntimeError("Ghostfolio activity has an invalid comment; refusing to sync")
