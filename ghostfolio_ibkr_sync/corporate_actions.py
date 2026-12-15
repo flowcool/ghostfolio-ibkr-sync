@@ -1285,15 +1285,16 @@ def temporary_instruments(
         if not symbol and not marked:
             continue
         matches = {
-            (item["conid"], item["isin"])
+            (item.get("conid", ""), item["isin"])
             for report in reports if report["source"] == source
             for item in (*report["trades"], *report["positions"])
             if item.get("accountId") == source
             and (item.get("symbol") == symbol if symbol else bool(conid))
             and item.get("listingExchange") != "CORPACT"
             and item.get("assetCategory") in (None, "", "STK")
-            and item.get("conid") and item["conid"] != row.get("conid")
-            and (not conid or item["conid"] == conid)
+            # Flex trades may omit conid; then the listed symbol and ISIN decide.
+            and item.get("conid", "") != row.get("conid")
+            and (not conid or not item.get("conid") or item["conid"] == conid)
             and item.get("isin") and item["isin"] != row.get("isin")
         }
         if marked or (matches and symbol != row.get("symbol")):
@@ -1789,8 +1790,10 @@ def prepare_notifications(
                 record_action(outcome, "corporate_action", f"{source}:{event_key}")
                 log.warning("Corporate-action user action: source=%s event=%s; reasons=%s; "
                             "conclusions=%s; state container path=%s; inspect source/destination proof; "
-                            "acknowledgment and state reset do not release holds", source, event_key,
-                            event["reasons"], event["conclusions"], filename or "unavailable")
+                            "acknowledgment and state reset do not release holds; "
+                            "operator review sha256=%s", source, event_key,
+                            event["reasons"], event["conclusions"], filename or "unavailable",
+                            event.get("sha256", "unavailable"))
     plan = plan_notifications(filename, decisions)
     if plan["sent"]:
         outcome["corporate_notification"] = plan

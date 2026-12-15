@@ -133,6 +133,7 @@ An empty or missing Ghostfolio holding cannot prove a closed source chain.
 
 Use the version 1 evidence file to record that you reviewed an event.
 Read the source account, broker `actionID` and `sha256` in the private event finding.
+The `Corporate-action user action` warning also prints the digest as `operator review sha256=`.
 The SHA-256 covers the distinct event rows from verified retained reports.
 Field order, row order and exact repeats do not change it.
 

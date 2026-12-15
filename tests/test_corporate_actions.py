@@ -1845,7 +1845,7 @@ def receivable():
     )
 
 
-def receivable_report(rows, *, underlying=True, start="20250101"):
+def receivable_report(rows, *, underlying=True, start="20250101", trade_conid=True):
     root = ET.fromstring(report(rows, start=start))
     trades = root.find(".//Trades")
     for identity, side, conid, isin, symbol in (
@@ -1855,21 +1855,23 @@ def receivable_report(rows, *, underlying=True, start="20250101"):
     ):
         if symbol == "SAMPLE" and not underlying:
             continue
+        # Production Flex trades carry neither conid nor listingExchange.
+        listed = {"conid": conid, "listingExchange": "KRX"} if trade_conid else {}
         ET.SubElement(
             trades, "Trade", accountId="SOURCE", tradeID=identity, buySell=side,
-            conid=conid, isin=isin, symbol=symbol, assetCategory="STK",
-            listingExchange="KRX", quantity="1", tradePrice="50", ibCommission="0",
-            currency="KRW", dateTime="20250512;120000 EDT",
+            isin=isin, symbol=symbol, assetCategory="STK",
+            quantity="1", tradePrice="50", ibCommission="0",
+            currency="KRW", dateTime="20250512;120000 EDT", **listed,
         )
     return ET.tostring(root, encoding="unicode")
 
 
-@pytest.mark.parametrize("underlying", [True, False])
-def test_receivable_scope_import_and_review(underlying):
+@pytest.mark.parametrize(("underlying", "trade_conid"), [(True, True), (False, True), (True, False)])
+def test_receivable_scope_import_and_review(underlying, trade_conid):
     from ghostfolio_ibkr_sync import activity_review, app, corporate_actions as ca
     from ghostfolio_ibkr_sync.ghostfolio import index_existing_activities
 
-    xml = receivable_report([receivable()], underlying=underlying)
+    xml = receivable_report([receivable()], underlying=underlying, trade_conid=trade_conid)
     mapping = {"KR0000000001": "LISTED.KQ", "KR0000000003": "OTHER.KQ"}
     snapshot = {"activities": [{
         "accountId": "TARGET", "date": "2025-03-19T00:00:00Z",
@@ -2020,6 +2022,7 @@ def test_corporate_operator_review_receivable_replay(monkeypatch, tmp_path, capl
 
     code, failures, digest = cycle([row])
     assert code == 1 and len(failures) == 1 and len(notices) == 1
+    assert any(f"operator review sha256={digest}" in record.message for record in caplog.records)
     assert "EVENT1" not in notices[0][1] and "LISTED" not in notices[0][1]
     evidence.write_text(yaml.safe_dump({
         "version": 1, "events": {}, "reviewed": {"SOURCE": {"EVENT1": {"sha256": digest}}},
