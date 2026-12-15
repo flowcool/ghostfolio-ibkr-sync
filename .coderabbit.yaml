@@ -13,6 +13,9 @@ reviews:
     ignore_title_keywords:
       - "docs:"
       - "docs("
+    # Renovate PRs need CI only (no review bot).
+    ignore_usernames:
+      - "renovate[bot]"
   # Documentation and specs are not reviewed.
   path_filters:
     - "!**/*.md"

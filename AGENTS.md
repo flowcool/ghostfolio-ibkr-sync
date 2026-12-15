@@ -130,6 +130,8 @@ This mode replaces the global per-step ceremony. The invariants above still appl
   Require CI green and a completed Pullfrog review of the head. Resolve actionable
   threads. Ignore CodeRabbit and the known sticky `pullfrog-approval` status;
   every other CI failure remains blocking. Docs-only PRs need CI only.
+  Renovate PRs need CI only, with no Pullfrog or CodeRabbit review; merge
+  them with `pr-ship`. A major dependency or base-image update keeps the lab gate.
   Open the PR yourself, then run `~/.agents/bin/pr-ship <n> --repo
   flowcool/ghostfolio-ibkr-sync` in one call. Exit 2 means re-run. Fix or answer
   actionable comments, resolve them and re-run. A pushed fix needs a review of
