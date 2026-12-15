@@ -23,9 +23,10 @@ financial logic, deduplication or activity identity, Ghostfolio authentication,
 transport or writes, state or journal formats, or a major dependency or base
 image. Other PRs need CI only for this gate. See [contribution rules](../CONTRIBUTING.md#scope-and-lab-gates).
 
-Every release passes both scenarios on its exact digest before production use
-or stable promotion. Promote that digest without a rebuild. Reuse pre-merge
-proof only when the digest is identical. Use the RC path below for every
+Every release passes both labs on its exact digest before production use or
+stable promotion. [Select the required tests](#activity-review-qualification).
+Promote that digest without a rebuild. Reuse pre-merge proof only when the
+digest and required scenarios are identical. Use the RC path below for every
 release, including patches, to qualify before stable promotion. Stable
 publication needs the operator's GO.
 
@@ -132,12 +133,10 @@ Tag format: `vX.Y.Z-rc.N`, with `N >= 1` and no leading zeros.
    guard as for stable, and publishes only `:X.Y.Z-rc.N`.
 2. **Validate.** Before an RC digest proceeds to production or stable
    promotion, require it to pass the versioned infra `lab.py` runner in both
-   isolated scenarios: empty first install and golden-copy upgrade. Use the
-   **smoke** level for every release: install, import, repeat without duplicate,
-   and exact preservation of the golden activities. Add the **full** level
-   (correction bursts, multi-account, fault and recovery) only when the release
-   changes Ghostfolio writes, activity-review corrections, or the journal or
-   state format. A failed or
+   isolated scenarios: empty first install and golden-copy upgrade.
+   [Select the tests](#activity-review-qualification): a short regression for
+   changes that leave the correction contracts unchanged, the full scenarios
+   otherwise. A failed or
    incomplete digest cannot proceed; publish a new RC for its fix and run both
    scenarios for that new digest. Stop both lab instances after the run. Lab
    credentials remain separate from production credentials. Production validation
@@ -206,8 +205,9 @@ private runner evidence. Use this exact schema; replace every placeholder:
 
 Hash the retained final `result.json` from each versioned lab runner invocation.
 Require both results to name this image digest, report successful acceptance,
-and confirm stopped cleanup. Do not attest a failed or incomplete run. Copy the
-native manifest hashes from the signed index. Do not include credentials,
+and confirm stopped cleanup. For a shorter regression, verify the recorded
+scope decision and prior full proof before attesting. Do not attest a failed or
+incomplete run. Copy the native manifest hashes from the signed index. Do not include credentials,
 private paths or host names. Under the recorded release authorization, attach it:
 
 ```bash
@@ -385,8 +385,7 @@ explained.
 Review is opt-in. Each connector run applies all eligible approved corrections
 across all configured accounts. `activity_review.QUALIFIED_EXECUTION` contains
 the fixed 28-second minimum delay between confirmed requests. There is no count
-cap. No ENV setting can lower the delay or add a count cap. Stable promotion
-requires PASS from the empty and golden long-chain gate on this exact digest.
+cap. No ENV setting can lower the delay or add a count cap.
 The first unresolved correction stops the run and retains later approvals.
 Allow `(corrections - 1) * 28` seconds plus source, request and readback time.
 The connector adds no run duration limit. Keep writers exclusive.
@@ -408,23 +407,52 @@ its FAIL is retained. A separately authorized, journal-bound inverse completed
 the final case and restored the original financial state. These observations
 qualify isolated corrections; they do not qualify a burst of corrections.
 
-The previous proof qualified isolated corrections only. It did not qualify a
-burst. The exact RC image must pass a new empty and golden lab burst before
-stable promotion. The lab must measure request-bound market-data and
-portfolio-cache completion and record the fixed delay and chain timings with the
-connector image digest and informational Ghostfolio version. The connector cannot
-poll this completion through the activity API. A failed or uncertain correction stops the whole financial run. No resend
-is allowed. Observed background chains of 6.708-9.839 seconds are samples, not
-a qualification. If the lab shows a longer background chain, revise the
-permit in a new RC. Until the burst gate passes, stable promotion and production
-use remain unqualified.
+### Select the tests
+
+Run the full correction scenarios by default. Use a shorter regression and
+reuse prior full proof only when the versioned Infra runner has an explicit
+regression mode and the release path validates its result.
+
+1. Find the last successful full correction proof. Record its revision,
+   immutable digest and evidence reference. Review the cumulative diff from
+   that revision to the candidate.
+2. Run the full scenarios if the diff can change financial rules, identity,
+   authentication, Ghostfolio transport or writes, pacing, exact readback,
+   state, journal or recovery. A major runtime change or uncertainty also
+   requires the full scenarios. A security package patch can use a shorter
+   regression when targeted package and runtime checks support the review.
+3. For an eligible shorter run, record the reviewed change, the checks and the
+   reason it can reuse the earlier proof. Run the versioned regression on the
+   exact signed candidate in both labs. Use synthetic input, read back exact
+   results, confirm a repeat sends no duplicate write, and preserve the golden
+   baseline. Verify both labs stopped.
+4. Verify the selected mode and both exact-digest results before attestation.
+   Keep the scope review and prior full proof with the candidate evidence.
+   Hash the current run results in `lab-qualification.json`. Release automation
+   follows the full path until it can verify the same proof.
+
+Use the current full runner if any of these checks are missing. A failed
+candidate needs a new digest with the applicable lab proof.
+
+### Full correction scenarios
+
+The isolated proof above does not cover long correction chains. When the full
+scenarios apply, run the [long-chain procedure](lab-burst-qualification.md) on
+the exact RC in both labs. Measure the request-bound market-data and
+portfolio-cache completion. Record the fixed delay and chain timings with the
+image digest and observed Ghostfolio version. The activity API cannot report
+this completion. Stop the financial run if a correction fails or its result is
+uncertain. Never resend. If the lab shows a longer chain than the allowed limit,
+revise the delay in a new RC. A required full run must pass before promotion
+or production use.
 The installed RC also passed network-denied normal-run correction/deferred-approval,
 interruption/restart, no-resend, duplicate-reference and notes-compatible-reader
 replays. Those tests prove connector behavior, not live background timing.
 Private native evidence stays outside this public repository.
 
-Prove full/reverse PUT preservation, exact numeric/date readback, notes (Unicode
-length/trimming), tags, ownership, profile/background effects, duplicate references,
+In the full scenarios, prove full and reverse PUT preservation, exact numeric
+and date readback, Unicode note length and trimming, tags, ownership, profile
+and background effects, duplicate references,
 interruption at each journal transition, restart recovery and no repeat logical
 request. Each lab must prove at least thirty consecutive corrections in one
 account and across two accounts. Require gaps of at least D=28 seconds and each

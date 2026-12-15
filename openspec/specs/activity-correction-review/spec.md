@@ -138,14 +138,35 @@ and request timeouts remain unchanged. Simulation SHALL preview every eligible
 correction without consuming approvals. Queue position SHALL describe execution
 order; currently eligible work SHALL have one remaining eligible run.
 
-Stable promotion SHALL require the exact RC image to pass the versioned empty
-and golden lab qualification. Each lab SHALL prove a chain of at least thirty
+Stable promotion SHALL require the exact signed release candidate to pass the
+versioned empty first-install and golden upgrade lab tests. Both tests SHALL
+run the installed connector with synthetic input. Prove exact readback, repeat
+without duplicate writes, preservation of existing golden data and stopped
+cleanup. Retain the results for the same digest, then promote that digest
+without rebuilding. Mocks SHALL NOT replace these tests.
+
+Run the full correction scenarios by default. A release may use the shorter
+regression run and reuse full correction proof only after a maintainer reviews
+all changes since the last fully qualified revision. Confirm that financial
+rules, identity, authorization, transport, write order, pacing, exact readback,
+journal and recovery behavior remain equivalent. A base image security patch
+may qualify when package and runtime compatibility checks support that review.
+Run the full scenarios for a change that affects these contracts, for a major
+runtime change, or if the relevant changes or proof are uncertain.
+
+The shorter run SHALL use an explicit mode of the versioned Infra runner.
+The release path SHALL verify the selected mode and both exact-candidate
+results before attestation. Record the full qualification's revision, digest
+and evidence, the reviewed change, and the reason it can reuse that proof.
+Keep the full scenarios until the runner and release path support these
+checks. Existing exact-digest proof and publication approval remain required.
+
+In the full scenarios, each lab SHALL prove a chain of at least thirty
 corrections in one account and across two accounts. Every request gap SHALL be
 at least D=28 seconds. Every request-bound market-data and portfolio-cache
 completion chain SHALL complete within D/1.5 seconds. Exact readback SHALL
 precede each next PUT. An injected uncertainty at position k SHALL stop all
 later financial writes without resend and retain journal v3 and later approvals.
-Synthetic HTTP mocks SHALL NOT qualify the image.
 
 Ghostfolio image and version SHALL NOT be qualification dimensions. Record the
 observed version as information. A destination image or version change SHALL
@@ -181,6 +202,16 @@ release SHALL raise D when the lab margin no longer passes.
   corrections remain approved and deferred, no later account import or cash PUT
   is sent, and the completed run uses the existing single redacted failure
   notification.
+
+#### Scenario: Release qualification matches the changed behavior
+
+- **WHEN** the versioned Infra `qualify_ibkr_corrections.py` runs the explicit regression mode documented in `docs/releasing.md` for a candidate with a reviewed change and valid prior full proof
+- **THEN** both labs prove the installed candidate's regression, exact readback, repeat, preservation and stopped cleanup. The release evidence names the exact candidate and the earlier full proof. The result does not claim that the candidate ran the full chains.
+
+#### Scenario: Full correction proof remains the default
+
+- **WHEN** the versioned Infra `qualify_ibkr_corrections.py` runs without a scope selection for a change with affected or uncertain correction behavior
+- **THEN** both labs must pass the full chains and the injected failure and recovery checks for the exact candidate before promotion.
 
 ### Requirement: Bounded read-only recovery after uncertainty
 
