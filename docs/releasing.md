@@ -133,7 +133,10 @@ Tag format: `vX.Y.Z-rc.N`, with `N >= 1` and no leading zeros.
    guard as for stable, and publishes only `:X.Y.Z-rc.N`.
 2. **Validate.** Before an RC digest proceeds to production or stable
    promotion, require it to pass the versioned infra `lab.py` runner in both
-   isolated scenarios: empty first install and golden-copy upgrade. A failed or
+   isolated scenarios: empty first install and golden-copy upgrade.
+   [Select the tests](#activity-review-qualification): a short regression for
+   changes that leave the correction contracts unchanged, the full scenarios
+   otherwise. A failed or
    incomplete digest cannot proceed; publish a new RC for its fix and run both
    scenarios for that new digest. Stop both lab instances after the run. Lab
    credentials remain separate from production credentials. Production validation
