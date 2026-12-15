@@ -558,3 +558,29 @@ def test_operator_action_integrated_cycles_keep_financial_requests_and_resolve(e
     assert len(sent) == 2 and len(world.cash_calls) == 3
     assert all("U1" not in item["body"] and ISIN_KO not in item["body"] for item in sent)
     assert ("Cycle result: failure" if failed else "success with user action required") in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["false", "true"])
+def test_corporate_hold_result_independent_failures(monkeypatch, tmp_path, mode):
+    from xml.etree import ElementTree as ET
+    from test_corporate_actions import action, offline_runtime, trade_report
+
+    notices = []
+    monkeypatch.setenv("APPRISE_URLS", "[\"json://notify.invalid/hook\"]")
+    monkeypatch.setattr(app, "send_notification",
+                        lambda _, title, body: notices.append(body) or "sent")
+    # Two distinct events share one account and the same affected security.
+    first = action(type="MERGER", isin="US0000000001", symbol="UNRELATED")
+    second = {**first, "actionID": "EVENT2", "transactionID": "LEG2"}
+    xml = ET.fromstring(trade_report(action_rows=[first, first, second], cash=True))
+    if mode == "true":
+        xml.find(".//CashTransactions").tag = "MissingCashTransactions"
+    code, result, _, _, _, _ = offline_runtime(
+        monkeypatch, tmp_path, ET.tostring(xml, encoding="unicode"), mode=mode, cash_status=500,
+    )
+    app.finalize_run(result, code)
+    assert code == 1
+    assert sorted(f["stage"] for f in result["failures"]) == [
+        "account", "corporate_actions", "corporate_actions",
+    ]
+    assert len(notices) == 1 and "active_holds (2)" in notices[0]

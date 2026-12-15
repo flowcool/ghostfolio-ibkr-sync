@@ -22,9 +22,10 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      # Local addition: documentation-only PRs (docs/, openspec/, *.md) are not
-      # reviewed. Fails open: without a PR number or file list, the review runs.
-      - name: Skip documentation-only PRs
+      # Local addition: documentation-only PRs (docs/, openspec/, *.md) and
+      # Renovate PRs are not reviewed. Fails open: without a PR number or file
+      # list, the review runs.
+      - name: Skip documentation-only and Renovate PRs
         id: scope
         env:
           GH_TOKEN: ${{ github.token }}
@@ -33,6 +34,10 @@ jobs:
           review=true
           pr=$(printf '%s' "$RUN_NAME" | sed -nE 's/^Review (new commits on )?#([0-9]+).*/\2/p')
           if [ -n "$pr" ]; then
+            author=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json author --jq '.author.login' || true)
+            case "$author" in
+              app/renovate|renovate\[bot\]) review=false ;;
+            esac
             files=$(gh pr diff "$pr" --repo "$GITHUB_REPOSITORY" --name-only || true)
             if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^(docs/|openspec/)|\.md$'; then
               review=false

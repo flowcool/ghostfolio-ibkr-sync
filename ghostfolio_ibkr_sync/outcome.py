@@ -42,6 +42,7 @@ class RunOutcome(TypedDict):
     deferred: NotRequired[set[str]]
     reconciliation: NotRequired[dict[str, int]]
     source_failures: NotRequired[dict[int, str]]
+    corporate_candidate_holds: NotRequired[dict[str, set[str]]]
 
 
 RECONCILIATION_COUNTS = ("already consistent", "automatically corrected", "manually corrected",
@@ -57,7 +58,7 @@ OUTCOME_REASONS = {
     "config": ("invalid_configuration",),
     "mapping": ("invalid_mapping",),
     "review": ("review_unavailable", "correction_uncertain"),
-    "corporate_actions": ("trade_hold",),
+    "corporate_actions": ("trade_hold", "account_guard"),
     "ghost_auth": ("login_failed",),
     "ghost_startup": ("activities_unavailable", "token_rejected", "invalid_identity"),
     "account": ("account_failed", "unexpected_error"),
@@ -78,13 +79,18 @@ def new_run_outcome() -> RunOutcome:
     return {"account_results": {}, "actions": {}, "failures": [], "dropped": 0, "accounts_total": 0, "accounts_failed": 0}
 
 
-def record_failure(outcome: RunOutcome, stage: str, reason: str, ordinal: object = None) -> None:
+def record_failure(outcome: RunOutcome, stage: str, reason: str, ordinal: object = None, *,
+                   scope: str | None = None) -> None:
     """Record one failure; unknown codes collapse to unexpected/unhandled_error."""
     if reason not in OUTCOME_REASONS.get(stage, ()):
         stage, reason = "unexpected", "unhandled_error"
     if isinstance(ordinal, bool) or not isinstance(ordinal, int) or ordinal < 1:
         ordinal = None
-    record_action(outcome, "processing_failure", f"{stage}:{ordinal}")
+    if scope is not None:
+        scope = f"{stage}:{scope}"
+    else:
+        scope = stage if ordinal is None else f"{stage}:{ordinal}"
+    record_action(outcome, "processing_failure", scope)
     if len(outcome["failures"]) >= MAX_OUTCOME_FAILURES:
         outcome["dropped"] += 1
         return

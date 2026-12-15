@@ -70,6 +70,16 @@ def test_record_failure_keeps_only_controlled_codes():
         {"stage": "unexpected", "reason": "unhandled_error", "ordinal": None}]
 
 
+def test_record_failure_logs_stage_without_missing_ordinal(caplog):
+    out = outcome.new_run_outcome()
+    outcome.record_failure(out, "corporate_actions", "trade_hold")
+    outcome.record_failure(out, "account", "account_failed", 2)
+
+    assert "scope=corporate_actions;" in caplog.text
+    assert "scope=account:2;" in caplog.text
+    assert out["failures"][0]["ordinal"] is None
+
+
 @pytest.mark.parametrize("ordinal", [0, -1, True, "1", 1.0, "U123"])
 def test_record_failure_drops_anything_but_a_positive_ordinal(ordinal):
     out = outcome.new_run_outcome()

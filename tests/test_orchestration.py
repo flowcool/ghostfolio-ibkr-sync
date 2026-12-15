@@ -324,14 +324,15 @@ def test_main_all_accounts_clean_exits_zero_and_uses_ids_as_names_without_accoun
     assert any("No GHOST_ACCOUNT_NAMES" in r.message for r in caplog.records)
 
 
-def test_versioned_dividend_report_counts_destination_rows(env, caplog):
-    env.setenv("DRY_RUN", "1")
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_versioned_dividend_report_counts_destination_rows(env, caplog, dry_run):
+    env.setenv("DRY_RUN", "1" if dry_run else "false")
     rows = [
         destination(),
         destination(id="v2-dividend", comment="IBKR#v2#U1:DIVIDEND:A2"),
         destination(id="v2-trade", type="BUY", comment="IBKR#v2#U1:TRADE:T1"),
     ]
-    stub_main(env, {"U1": ({}, True), "U2": ({}, True)}, existing=read(env, rows))
+    stub_main(env, {"U1": ({}, True), "U2": ({}, True)}, existing=read(env, rows, dry=dry_run))
     caplog.set_level(logging.INFO)
     assert app.main() == 0
     assert "Found 0 existing trade activities, 2 existing dividend activities and 2 versioned identities" in caplog.text
@@ -2270,3 +2271,24 @@ def test_flex_acquisition_failure_reports_redacted_reason(env, caplog, failure, 
                    "?t=", "&q=", "QUERY-CANARY", "OBSERVED-PRIVATE"):
         assert secret not in caplog.text
         assert secret not in body
+
+
+def test_corporate_hold_result_unavailable_state_cannot_verify_review(monkeypatch, tmp_path):
+    import yaml
+    from test_corporate_actions import action, offline_runtime, trade_report
+    from ghostfolio_ibkr_sync import corporate_actions as ca
+
+    tmp_path.chmod(0o700)
+    row = action(type="MERGER", isin="US0000000001", symbol="UNRELATED")
+    evidence = tmp_path / "review.yaml"
+    evidence.write_text(yaml.safe_dump({
+        "version": 1, "events": {}, "reviewed": {"SOURCE": {"EVENT1": {"sha256": ca.event_digest([row])}}},
+    }))
+    evidence.chmod(0o600)
+    code, outcome, _, _, writes, _ = offline_runtime(
+        monkeypatch, tmp_path, trade_report(action_rows=[row], cash=True), mode="false", state=False,
+        evidence=evidence, mapping={"US0000000001": "UNRELATED"},
+    )
+    assert code == 1
+    assert [f["reason"] for f in outcome["failures"]] == ["account_guard", "trade_hold"]
+    assert [verb for verb, _, _ in writes] == ["PUT"]
