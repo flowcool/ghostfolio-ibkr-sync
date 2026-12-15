@@ -2271,3 +2271,24 @@ def test_flex_acquisition_failure_reports_redacted_reason(env, caplog, failure, 
                    "?t=", "&q=", "QUERY-CANARY", "OBSERVED-PRIVATE"):
         assert secret not in caplog.text
         assert secret not in body
+
+
+def test_corporate_hold_result_unavailable_state_cannot_verify_review(monkeypatch, tmp_path):
+    import yaml
+    from test_corporate_actions import action, offline_runtime, trade_report
+    from ghostfolio_ibkr_sync import corporate_actions as ca
+
+    tmp_path.chmod(0o700)
+    row = action(type="MERGER", isin="US0000000001", symbol="UNRELATED")
+    evidence = tmp_path / "review.yaml"
+    evidence.write_text(yaml.safe_dump({
+        "version": 1, "events": {}, "reviewed": {"SOURCE": {"EVENT1": {"sha256": ca.event_digest([row])}}},
+    }))
+    evidence.chmod(0o600)
+    code, outcome, _, _, writes, _ = offline_runtime(
+        monkeypatch, tmp_path, trade_report(action_rows=[row], cash=True), mode="false", state=False,
+        evidence=evidence, mapping={"US0000000001": "UNRELATED"},
+    )
+    assert code == 1
+    assert [f["reason"] for f in outcome["failures"]] == ["account_guard", "trade_hold"]
+    assert [verb for verb, _, _ in writes] == ["PUT"]

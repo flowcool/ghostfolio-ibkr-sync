@@ -748,16 +748,20 @@ def maintain_reports(store: Store, mapping: dict[str, str], dates: dict[tuple[st
                            if record["binding"]["source"] == source
                            for identity in acquisition_summary(record)["dependencies"]["identities"]}
                   for source in sources}
-    for key, record in candidates.items():
-        if acquisition_summary(record)["events"]:
-            report = read_report(store, key, record["binding"])
-            scope = identities[report["source"]]
-            scope.update("symbol:" + row["underlyingSymbol"]
-                         for event in report["events"].values() for row in event["rows"]
-                         if row.get("underlyingSymbol"))
-            scope.update("conid:" + row["underlyingConid"]
-                         for event in report["events"].values() for row in event["rows"]
-                         if row.get("underlyingConid") not in (None, "", "0"))
+    # Derive underlying links from active originals. Redundant copies contain
+    # the same event-row facts and do not need to be parsed again.
+    for key in references["safety"]:
+        record = candidates.get(key)
+        if record is None or not acquisition_summary(record)["events"]:
+            continue
+        report = read_report(store, key, record["binding"])
+        scope = identities[report["source"]]
+        scope.update("symbol:" + row["underlyingSymbol"]
+                     for event in report["events"].values() for row in event["rows"]
+                     if row.get("underlyingSymbol"))
+        scope.update("conid:" + row["underlyingConid"]
+                     for event in report["events"].values() for row in event["rows"]
+                     if row.get("underlyingConid") not in (None, "", "0"))
     for scope in identities.values():
         symbols = {value.removeprefix("symbol:") for value in scope if value.startswith("symbol:")}
         symbols.update(mapping[value.removeprefix("isin:")] for value in scope
@@ -1252,7 +1256,7 @@ def apply_event_reviews(
     decision: Decision, reports: list[Inventory], source: str, reviews: dict[tuple[str, str], str],
 ) -> None:
     rows_by_event: dict[str, list[dict[str, str]]] = defaultdict(list)
-    unverifiable = set()
+    unverifiable: set[str] = set()
     for report in reports:
         if report["source"] == source:
             if not report["section_valid"]:
