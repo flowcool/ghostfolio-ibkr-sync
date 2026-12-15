@@ -807,7 +807,7 @@ def test_persistence_report_without_required_section_cannot_bootstrap(tmp_path):
 def test_conclusions_official_date_proof_is_bound_to_document(tmp_path, caplog):
     import hashlib
     import yaml
-    from ghostfolio_ibkr_sync.corporate_actions import load_date_proofs
+    from ghostfolio_ibkr_sync.corporate_actions import load_evidence
 
     tmp_path.chmod(0o700)
     document = tmp_path / "announcement.txt"
@@ -824,11 +824,11 @@ def test_conclusions_official_date_proof_is_bound_to_document(tmp_path, caplog):
         yaml.safe_dump({"version": 1, "events": {"SOURCE": {"EVENT1": record}}})
     )
     path.chmod(0o600)
-    proofs = load_date_proofs(str(path))
+    proofs, _ = load_evidence(str(path))
     assert proofs[("SOURCE", "EVENT1")]["effective_date"] == "2025-03-27"
     document.write_text("changed")
     with pytest.raises(RuntimeError, match="digest"):
-        load_date_proofs(str(path))
+        load_evidence(str(path))
     assert "source='SOURCE' action='EVENT1'" in caplog.text
 
 
@@ -1290,16 +1290,17 @@ def test_notification_persistence_loss_does_not_change_financial_decision(tmp_pa
     assert not decision["account_held"] and not decision["symbols"]
 
 
-def offline_runtime(monkeypatch, tmp_path, xml, *, mode="true", state=True, rows=()):
+def offline_runtime(monkeypatch, tmp_path, xml, *, mode="true", state=True, rows=(),
+                    evidence=None, mapping=None, cash_status=200):
     import json
     import requests
     from ghostfolio_ibkr_sync import app
     from ghostfolio_ibkr_sync.outcome import new_run_outcome
 
     directory = tmp_path / "private"
-    directory.mkdir(mode=0o700)
+    directory.mkdir(mode=0o700, exist_ok=True)
     path = directory / "state.yaml"
-    if state:
+    if state and not path.exists():
         path.write_text("version: 1\nreports: {}\nfindings: {}\n")
         path.chmod(0o600)
     config = {
@@ -1314,8 +1315,10 @@ def offline_runtime(monkeypatch, tmp_path, xml, *, mode="true", state=True, rows
         "mapping_file": "",
         "dry_run": mode == "true",
         "corporate_action_state_file": str(path),
-        "corporate_action_evidence_file": None,
+        "corporate_action_evidence_file": str(evidence) if evidence else None,
     }
+    if mapping is not None:
+        monkeypatch.setattr(app, "load_mapping", lambda _: mapping)
     monkeypatch.setenv("DRY_RUN", mode)
     fetched = []
     monkeypatch.setattr(
@@ -1357,7 +1360,7 @@ def offline_runtime(monkeypatch, tmp_path, xml, *, mode="true", state=True, rows
 
     def put(url, **kwargs):
         writes.append(("PUT", url, kwargs["json"]))
-        return response({})
+        return response({}, cash_status)
 
     monkeypatch.setattr(requests, "get", get)
     monkeypatch.setattr(requests, "post", post)
@@ -1738,8 +1741,8 @@ def test_holds_distinct_sources_cannot_certify_shared_destination_ownership(
     }
     monkeypatch.setattr(
         ca,
-        "load_date_proofs",
-        lambda _: {(source, "EVENT1"): proof for source in ("SOURCE", "OTHER")},
+        "load_evidence",
+        lambda _: ({(source, "EVENT1"): proof for source in ("SOURCE", "OTHER")}, {}),
     )
     monkeypatch.setattr(
         app, "ghost_corporate_evidence", lambda *_: evidence["SAMPLE.T"]
@@ -1832,3 +1835,231 @@ def test_datetime_timezone_chain_corporate_action_trade_utc_day():
     quantity, before = ca.source_chain(reports, reports[0]["events"], "SAMPLE.T", mapping,
                                        {"EVENT1": "2025-03-27"})
     assert quantity == 110 and before["EVENT1"] == 3000
+
+
+def receivable():
+    return action(
+        listingExchange="CORPACT", conid="TEMP-1", isin="KR0000000002",
+        symbol="SAMPLE.RECEIVABLE", underlyingSymbol="SAMPLE",
+        description="SAMPLE SPLIT 3 FOR 1", currency="KRW", quantity="60",
+    )
+
+
+def receivable_report(rows, *, underlying=True, start="20250101", trade_conid=True):
+    root = ET.fromstring(report(rows, start=start))
+    trades = root.find(".//Trades")
+    for identity, side, conid, isin, symbol in (
+        ("BUY1", "BUY", "LISTED-1", "KR0000000001", "SAMPLE"),
+        ("SELL1", "SELL", "LISTED-1", "KR0000000001", "SAMPLE"),
+        ("BUY2", "BUY", "OTHER-1", "KR0000000003", "OTHER"),
+    ):
+        if symbol == "SAMPLE" and not underlying:
+            continue
+        # Production Flex trades carry neither conid nor listingExchange.
+        listed = {"conid": conid, "listingExchange": "KRX"} if trade_conid else {}
+        ET.SubElement(
+            trades, "Trade", accountId="SOURCE", tradeID=identity, buySell=side,
+            isin=isin, symbol=symbol, assetCategory="STK",
+            quantity="1", tradePrice="50", ibCommission="0",
+            currency="KRW", dateTime="20250512;120000 EDT", **listed,
+        )
+    return ET.tostring(root, encoding="unicode")
+
+
+@pytest.mark.parametrize(("underlying", "trade_conid"), [(True, True), (False, True), (True, False)])
+def test_receivable_scope_import_and_review(underlying, trade_conid):
+    from ghostfolio_ibkr_sync import activity_review, app, corporate_actions as ca
+    from ghostfolio_ibkr_sync.ghostfolio import index_existing_activities
+
+    xml = receivable_report([receivable()], underlying=underlying, trade_conid=trade_conid)
+    mapping = {"KR0000000001": "LISTED.KQ", "KR0000000003": "OTHER.KQ"}
+    snapshot = {"activities": [{
+        "accountId": "TARGET", "date": "2025-03-19T00:00:00Z",
+        "assetProfile": {"dataSource": "YAHOO", "isin": "KR0000000001", "symbol": "OLD.KQ"},
+    }]}
+    decision = ca.decide([inventory(xml, "SOURCE")], "SOURCE", "TARGET", mapping, snapshot, {}, {})
+    assert decision["account_held"] is not underlying
+    assert ca.candidate_held(decision, {"type": "BUY", "symbol": "LISTED.KQ"})
+    assert ca.candidate_held(decision, {"type": "BUY", "symbol": "OLD.KQ"})
+    for side in ("BUY", "SELL"):
+        assert ca.candidate_held(decision, {"type": side, "symbol": "DIFFERENT"}, "KR0000000001")
+    assert ca.candidate_held(decision, {"type": "BUY", "symbol": "OTHER.KQ"}, "KR0000000003") is not underlying
+
+    selected, _, _, _ = app.select_account_activities(
+        xml, "SOURCE", "TARGET", mapping, set(), set(), index_existing_activities({"activities": [], "count": 0})[2],
+        corporate_decision=decision,
+    )
+    assert [row["symbol"] for row in selected] == (["OTHER.KQ"] if underlying else [])
+    proposals = {
+        side: {"source account": "SOURCE", "proposed values": {"type": side, "symbol": "DIFFERENT"},
+               "source evidence": {"isin": "KR0000000001"}, "actionable": True, "decision": "yes"}
+        for side in ("BUY", "SELL")
+    }
+    proposals["other account"] = {
+        **proposals["BUY"], "source account": "OTHER",
+    }
+    activity_review.apply_corporate_review_holds(
+        {"_corporate_reconcile": lambda _: None, "_corporate_decisions": {"SOURCE": decision}},
+        proposals, [],
+    )
+    assert not proposals["BUY"]["actionable"] and not proposals["SELL"]["actionable"]
+    assert proposals["other account"]["actionable"]
+
+
+@pytest.mark.parametrize("markers", [
+    {"listingExchange": "CORPACT"},
+    {"listingExchange": "", "underlyingConid": "LISTED-1"},
+])
+def test_temporary_instrument_proof_skips_reads_and_source_chain(monkeypatch, markers):
+    from unittest.mock import Mock
+    from ghostfolio_ibkr_sync import app, corporate_actions as ca
+
+    proof = {"effective_date": "2025-03-27"}
+    monkeypatch.setattr(ca, "load_evidence", lambda _: ({("SOURCE", "EVENT1"): proof}, {}))
+    reads = Mock()
+    chain = Mock()
+    monkeypatch.setattr(app, "ghost_corporate_evidence", reads)
+    monkeypatch.setattr(ca, "source_chain", chain)
+    pair = ("SOURCE", "QUERY")
+    config = {
+        "account_ids": ["SOURCE"], "query_ids": ["QUERY"],
+        "_source_accounts": {pair: "TARGET"},
+        "_source_reports": {pair: receivable_report([{**receivable(), **markers}])},
+    }
+    app.refresh_corporate_decisions(config, {}, {"activities": [], "count": 0}, {"qty": {}})
+    event = config["_corporate_decisions"]["SOURCE"]["findings"]["EVENT1"]
+    assert event["held"] and "temporary_instrument" in event["reasons"]
+    reads.assert_not_called()
+    chain.assert_not_called()
+
+
+def test_conclusions_history_computed_once(monkeypatch):
+    from unittest.mock import Mock
+    from ghostfolio_ibkr_sync import corporate_actions as ca
+
+    reports, mapping, snapshot, evidence, proofs = reverse_case()
+    history = Mock(wraps=ca.history_conclusion)
+    monkeypatch.setattr(ca, "history_conclusion", history)
+    result = ca.decide(reports, "SOURCE", "TARGET", mapping, snapshot, evidence, proofs)
+    assert not result["findings"]["EVENT1"]["held"]
+    history.assert_called_once()
+
+
+@pytest.mark.parametrize(("url", "document", "accepted"), [
+    ("https://issuer.example/view?id=42", "nested/notice.txt", True),
+    ("https://user@issuer.example/view?id=42", "nested/notice.txt", False),
+    ("https://@issuer.example/view", "nested/notice.txt", False),
+    ("https://issuer.example/view#date", "nested/notice.txt", False),
+    ("https://issuer.example/view#", "nested/notice.txt", False),
+    ("https://issuer.example/view", "absolute", False),
+    ("https://issuer.example/view", "../outside.txt", False),
+    ("https://issuer.example/view", "outside-link.txt", False),
+])
+def test_evidence_paths(tmp_path, url, document, accepted):
+    import hashlib
+    import yaml
+    from ghostfolio_ibkr_sync.corporate_actions import load_evidence
+
+    evidence = tmp_path / "evidence"
+    evidence.mkdir(mode=0o700)
+    nested = evidence / "nested"
+    nested.mkdir(mode=0o700)
+    for target in (nested / "notice.txt", tmp_path / "outside.txt"):
+        target.write_bytes(b"synthetic date document")
+        target.chmod(0o600)
+    (evidence / "outside-link.txt").symlink_to(tmp_path / "outside.txt")
+    path = evidence / "proofs.yaml"
+    entry = {
+        "effective_date": "2025-03-27", "source_url": url,
+        "document": str(nested / "notice.txt") if document == "absolute" else document,
+        "sha256": hashlib.sha256(b"synthetic date document").hexdigest(),
+    }
+    path.write_text(yaml.safe_dump({"version": 1, "events": {"SOURCE": {"EVENT1": entry}}}))
+    path.chmod(0o600)
+    if accepted:
+        assert load_evidence(str(path))[0][("SOURCE", "EVENT1")]["source_url"] == url
+    else:
+        with pytest.raises(RuntimeError):
+            load_evidence(str(path))
+
+
+def test_corporate_operator_review_receivable_replay(monkeypatch, tmp_path, caplog):
+    import yaml
+    from ghostfolio_ibkr_sync import app
+
+    notices = []
+    monkeypatch.setenv("APPRISE_URLS", "[\"json://notify.invalid/hook\"]")
+    monkeypatch.setattr(app, "send_notification",
+                        lambda _, title, body: notices.append((title, body)) or "sent")
+    evidence = tmp_path / "review.yaml"
+    tmp_path.chmod(0o700)
+    row = receivable()
+    mapping = {"KR0000000001": "LISTED.KQ"}
+
+    def cycle(rows, *, start="20250101", mode="true"):
+        root = ET.fromstring(receivable_report(rows, start=start))
+        trades = root.find(".//Trades")
+        trades.remove(trades[-1])
+        ET.SubElement(ET.SubElement(root.find(".//FlexStatement"), "CashReport"),
+                      "CashReportCurrency", currency="BASE_SUMMARY", endingCash="20")
+        caplog.clear()
+        code, result, _, _, writes, path = offline_runtime(
+            monkeypatch, tmp_path, ET.tostring(root, encoding="unicode"), mode=mode,
+            evidence=evidence if evidence.exists() else None, mapping=mapping,
+        )
+        app.finalize_run(result, code)
+        finding = yaml.safe_load(path.read_text())["findings"]["SOURCE"]["events"]["EVENT1"]
+        assert finding["held"]
+        assert "KR0000000001" in finding["isins"]
+        assert result["account_results"]["SOURCE:QUERY"]["held"] == {"SOURCE:BUY1", "SOURCE:SELL1"}
+        assert [verb for verb, _, _ in writes] == ([] if mode == "true" else ["PUT"])
+        warnings = [record for record in caplog.records
+                    if record.levelname == "WARNING" and "Reviewed corporate-action hold" in record.message]
+        assert len(warnings) == (1 if code == 0 else 0)
+        if code == 0:
+            assert warnings == [record for record in caplog.records if record.levelname == "WARNING"]
+        return code, result["failures"], finding["sha256"]
+
+    code, failures, digest = cycle([row])
+    assert code == 1 and len(failures) == 1 and len(notices) == 1
+    assert any(f"operator review sha256={digest}" in record.message for record in caplog.records)
+    assert "EVENT1" not in notices[0][1] and "LISTED" not in notices[0][1]
+    evidence.write_text(yaml.safe_dump({
+        "version": 1, "events": {}, "reviewed": {"SOURCE": {"EVENT1": {"sha256": digest}}},
+    }))
+    evidence.chmod(0o600)
+    assert cycle([dict(reversed(list(row.items()))), row]) == (0, [], digest)
+    assert cycle([], start="20250501", mode="false") == (0, [], digest)
+    assert len(notices) == 1
+    code, failures, revised = cycle([{**row, "quantity": "61"}])
+    assert code == 1 and len(failures) == 1 and revised != digest and len(notices) == 2
+
+
+@pytest.mark.parametrize(("source", "action_id", "digest", "reviewed"), [
+    ("SOURCE", "EVENT1", "exact", True),
+    ("OTHER", "EVENT1", "exact", False),
+    ("SOURCE", "OTHER", "exact", False),
+    ("SOURCE", "EVENT1", "invalid", False),
+])
+def test_corporate_operator_review_binding(tmp_path, source, action_id, digest, reviewed):
+    import yaml
+    from ghostfolio_ibkr_sync import corporate_actions as ca
+
+    tmp_path.chmod(0o700)
+    rows = [action(type="RS"), action(type="RS", transactionID="LEG2")]
+    reports = [inventory(report(rows), "SOURCE"), inventory(report(rows[::-1] + rows), "SOURCE")]
+    exact = ca.event_digest(rows)
+    assert ca.event_digest([rows[1], rows[0], rows[1]]) == exact != ca.event_digest(rows[:1])
+    path = tmp_path / "reviews.yaml"
+    path.write_text(yaml.safe_dump({
+        "version": 1, "events": {}, "reviewed": {
+            source: {action_id: {"sha256": exact if digest == "exact" else digest}},
+        },
+    }))
+    path.chmod(0o600)
+    proofs, reviews = ca.load_evidence(str(path))
+    decision = ca.decide(reports, "SOURCE", "TARGET", {}, None, {}, proofs)
+    ca.apply_event_reviews(decision, reports, "SOURCE", reviews)
+    finding = decision["findings"]["EVENT1"]
+    assert finding["held"] and decision["account_held"]
+    assert finding["reviewed"] is reviewed and finding["sha256"] == exact

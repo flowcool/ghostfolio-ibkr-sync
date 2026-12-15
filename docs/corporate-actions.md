@@ -81,7 +81,7 @@ Expired ordinary archives cannot be recovered.
 
 Run simulation first. A valid report with Corporate Actions initializes missing state.
 Review the reported inventory before live mode. It covers available history only.
-Missing or unwritable state and active holds make simulation exit **1**.
+Missing or unwritable state and unreviewed holds make simulation exit **1**.
 Live mode blocks BUY/SELL when state, permissions, locks or evidence are unavailable.
 Cash keeps its guards. No report window proves lifetime history.
 
@@ -100,7 +100,7 @@ Acknowledgment or activity-review `yes` cannot release a hold.
 Set optional `CORPORATE_ACTION_EVIDENCE_FILE` to a private YAML file.
 Verify each market effective date in an official issuer, exchange or broker document.
 Keep the document locally. Record its SHA256 and public HTTPS source URL.
-The URL must contain no credentials, query or fragment.
+The HTTPS URL can include a query string. Omit user information and fragments.
 
 The connector checks the file binding and digest. It does not fetch the URL or interpret the document.
 You must verify the date. Broker processing dates and report publication dates are insufficient.
@@ -116,7 +116,9 @@ events:
       sha256: replace-with-the-64-character-document-sha256
 ```
 
-Resolve `document` relative to the YAML file. Keep both files private.
+Use a relative `document` path inside the directory that holds the YAML file.
+Use a regular file. Do not use absolute paths, parent traversal or symbolic links.
+Keep both files private.
 This input records a dated fact. It does not approve a financial write.
 Quantity proof needs complete linked reverse legs.
 Alternatively, use an independent source position with a continuous source trade/event chain.
@@ -126,6 +128,31 @@ For an opening anchor, use one SUMMARY position for the verified contract.
 It must come from an earlier retained report.
 Missing anchors or gaps leave forward quantities unproven.
 An empty or missing Ghostfolio holding cannot prove a closed source chain.
+
+### Operator review of an active hold
+
+Use the version 1 evidence file to record that you reviewed an event.
+Read the source account, broker `actionID` and `sha256` in the private event finding.
+The `Corporate-action user action` warning also prints the digest as `operator review sha256=`.
+The SHA-256 covers the distinct event rows from verified retained reports.
+Field order, row order and exact repeats do not change it.
+
+```yaml
+version: 1
+events: {}
+reviewed:
+  SOURCE_ACCOUNT:
+    '123456789':
+      sha256: replace-with-the-64-character-event-sha256
+```
+
+Keep any existing official date entries under `events`.
+Quote numeric action IDs so YAML reads them as text.
+A matching review logs one warning per event. The run exits **0** if all other checks pass.
+The hold still blocks BUY and SELL in import and activity review.
+Only automatic proof can release an eligible hold. Temporary instruments stay held.
+A changed event makes the old digest stale and restores the failure.
+Missing or unverifiable retained evidence also keeps the failure active.
 
 ### Native splits, notifications and recovery
 
@@ -145,7 +172,7 @@ The connector never registers splits, remaps identifiers, creates action cash or
 Logs show detailed findings every run.
 When notices are due, configured Apprise sends **one summary** after the completed run:
 
-- Failed runs with active holds notify immediately.
+- Runs with unreviewed holds fail and notify immediately.
 - Required actions on successful runs follow the [grouped seven-day schedule](configuration.md#user-action-required).
 - Other nonblocking findings notify on first appearance or material change.
 - Proven resumption also notifies.
