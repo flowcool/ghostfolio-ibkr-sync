@@ -84,7 +84,8 @@ def record_failure(outcome: RunOutcome, stage: str, reason: str, ordinal: object
         stage, reason = "unexpected", "unhandled_error"
     if isinstance(ordinal, bool) or not isinstance(ordinal, int) or ordinal < 1:
         ordinal = None
-    record_action(outcome, "processing_failure", f"{stage}:{ordinal}")
+    scope = stage if ordinal is None else f"{stage}:{ordinal}"
+    record_action(outcome, "processing_failure", scope)
     if len(outcome["failures"]) >= MAX_OUTCOME_FAILURES:
         outcome["dropped"] += 1
         return
