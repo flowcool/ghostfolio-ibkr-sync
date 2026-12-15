@@ -804,7 +804,7 @@ def test_persistence_report_without_required_section_cannot_bootstrap(tmp_path):
         close_store(store)
 
 
-def test_conclusions_official_date_proof_is_bound_to_document(tmp_path):
+def test_conclusions_official_date_proof_is_bound_to_document(tmp_path, caplog):
     import hashlib
     import yaml
     from ghostfolio_ibkr_sync.corporate_actions import load_date_proofs
@@ -829,6 +829,7 @@ def test_conclusions_official_date_proof_is_bound_to_document(tmp_path):
     document.write_text("changed")
     with pytest.raises(RuntimeError, match="digest"):
         load_date_proofs(str(path))
+    assert "source='SOURCE' action='EVENT1'" in caplog.text
 
 
 def test_native_evidence_reads_preserve_exact_json_and_never_follow_redirects(
@@ -1067,6 +1068,36 @@ def test_native_forward_split_profile_fallback_only_for_forbidden(monkeypatch, h
         with pytest.raises(RuntimeError, match="read unavailable"):
             ghost_corporate_evidence(config, "SAMPLE.T")
         assert len(seen) == 1
+
+
+def test_missing_official_date_holds_event_without_destination_get(monkeypatch):
+    import requests
+    from ghostfolio_ibkr_sync import app
+
+    reads = []
+
+    def get(url, **kwargs):
+        reads.append(url)
+        response = requests.Response()
+        response.status_code = 404
+        return response
+
+    monkeypatch.setattr(requests, "get", get)
+    pair = ("SOURCE", "QUERY")
+    config = {
+        "ghost_host": "https://ghost.example",
+        "ghost_token": "fixture",
+        "account_ids": ["SOURCE"],
+        "query_ids": ["QUERY"],
+        "_source_accounts": {pair: "TARGET"},
+        "_source_reports": {pair: report([action()])},
+    }
+    app.refresh_corporate_decisions(config, {}, {"activities": [], "count": 0}, {"qty": {}})
+
+    event = config["_corporate_decisions"]["SOURCE"]["findings"]["EVENT1"]
+    assert event["held"]
+    assert "effective_date_unproven" in event["reasons"]
+    assert reads == []
 
 
 def test_effective_holdings_source_forward_delta_requires_independent_before_position():
