@@ -195,7 +195,8 @@ def test_release_identity_refuses_ambiguous_and_legacy_mixed():
 
 
 @pytest.mark.parametrize('mode', ['target', 'legacy', 'mismatch', 'mixed_architectures'])
-def test_release_identity_promotion_before_writes(monkeypatch, mode):
+@pytest.mark.parametrize('qualified', [False, True])
+def test_release_identity_verification_before_writes(monkeypatch, mode, qualified):
     import hashlib
     import json
     monkeypatch.syspath_prepend(str(ROOT / 'scripts'))
@@ -220,9 +221,17 @@ def test_release_identity_promotion_before_writes(monkeypatch, mode):
 
     monkeypatch.setattr(promotion, 'output', output)
     monkeypatch.setattr(promotion.subprocess, 'run', lambda command, **kwargs: calls.append(command))
+
+    def verify():
+        if qualified:
+            return promotion.promote(selected, verify_only=True)
+        candidate_raw, candidate_digest, candidate_native = promotion.verify_candidate('o/r', 'v3.0.0-rc.2', A)
+        assert candidate_digest == digest and candidate_native == native
+        return candidate_raw
+
     if mode in ('target', 'legacy'):
-        assert promotion.promote(selected, verify_only=True) == raw
+        assert verify() == raw
     else:
         with pytest.raises(RuntimeError):
-            promotion.promote(selected)
+            verify()
     assert len(calls) == 1 and calls[0][:2] == ['cosign', 'verify']

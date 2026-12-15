@@ -477,3 +477,64 @@ adoption needs a separate downstream change. No sibling writer or pin changes.
 
 Lab acceptance needs `LOG_LEVEL=DEBUG` for the bounded `LAB_EVIDENCE` records.
 INFO logs do not include them. This setting does not authorize any live operation.
+
+## Release runner rehearsal
+
+Use the rehearsal to check the release sequence without GitHub, a registry,
+the brokers or the shared labs. It writes synthetic service results in a new
+private run directory.
+
+```bash
+run_root=$(mktemp -d)
+python3 scripts/release_run.py plan \
+  --commit "$(git rev-parse origin/main)" --candidate v4.3.12-rc.1 \
+  --previous-tag v4.3.11 \
+  --previous-digest sha256:d77891ed2e9c68ea3ff124386a878df48d53df0dcf22ebf509074a3df74790b5 \
+  > "$run_root/plan.json"
+XDG_RUNTIME_DIR="/run/user/$(id -u)" python3 scripts/release_run.py rehearse \
+  "$run_root/plan.json" "$run_root/run" --detached
+python3 scripts/release_run.py status "$run_root/run"
+```
+
+Read the status again after the worker finishes. Expect `mode: rehearsal`
+and `status: complete`. Use the printed unit name to read phase changes
+with `journalctl --user -u UNIT`. For an interrupted rehearsal, use
+`reconcile "$run_root/run"` to read exact one-shot and journal evidence.
+Use `resume "$run_root/run"` to recheck the evidence. A missing result
+holds the release. The rehearsal only updates its own directory.
+
+## Automated release
+
+Use the lab host with a running systemd user manager. Make `gh`, Docker with
+Buildx, and `cosign` available to its environment. Use the maintainer account
+for GitHub. Prepare a clean worker checkout, a clean product checkout at the
+release commit and the canonical Infra checkout. Make the product development
+interpreter available to the Infra harness.
+
+Generate a plan with the exact Infra revision using `plan --infra-commit SHA`
+and the release arguments shown above. Obtain approval for the plan, including
+the release commit, candidate and stable tags and the rollback digest. Record
+the approval reference and the SHA-256 of the plan file.
+
+```bash
+python3 scripts/release_run.py start "$plan_file" "$run_directory" \
+  --approval "$approval_reference" --plan-sha256 "$plan_digest" \
+  --operation-ref "$operation_reference" --infra-checkout "$infra_checkout" \
+  --product-checkout "$product_checkout" --product-python "$product_python"
+```
+
+Use a new private run directory outside all source checkouts. The command
+prints the detached unit name. Follow the phases with
+`journalctl --user -u UNIT`. Run `status "$run_directory"` to read the last
+durable state. The worker acquires both shared lab leases before publication.
+It retains the lease through verification of the stable release. The worker
+uploads only the approved qualification record and verifies the stable and
+latest digests.
+
+If a phase stops, preserve the run directory and its lease token file.
+Use `reconcile "$run_directory"` to read the lab reservations, exact one-shot
+identities and journal status. Use `resume "$run_directory"` to verify retained
+results. The worker can adopt a fully verified pending phase. An unresolved
+phase remains held. Do not retry its write. Follow the shared lab runbook to
+recover and release an owned lease after stopped proof. The first live
+adoption requires approval of the exact release and both stopped lab results.

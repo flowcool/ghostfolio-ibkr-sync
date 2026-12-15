@@ -102,34 +102,49 @@ def same_digest(reference, expected):
     return raw
 
 
-def promote(selected, progress=None, verify_only=False):
+def verify_candidate(repository, candidate, commit, *, digest=None, native=None, progress=None):
+    """Verify the signed index and native image identity before or after lab qualification."""
     if progress is None:
         progress = {}
+    if not RC_TAG.fullmatch(candidate):
+        raise RuntimeError("An exact release candidate tag is required")
+    image = "ghcr.io/" + repository
+    tag_ref = image + ":" + candidate[1:]
+    if digest is None:
+        progress["phase"] = "candidate index lookup"
+        digest = "sha256:" + hashlib.sha256(inspect(tag_ref)).hexdigest()
     progress["phase"] = "signature verification"
-    tag, version, candidate, record = selected
-    image = "ghcr.io/" + record["repository"]
-    source = image + "@" + record["digest"]
-    # Verify before writes. The RC already passed native security/runtime gates.
+    source = image + "@" + digest
     subprocess.run(["cosign", "verify", "--certificate-identity",
-        f"https://github.com/{record['repository']}/.github/workflows/release-image.yml@refs/tags/{candidate}",
+        f"https://github.com/{repository}/.github/workflows/release-image.yml@refs/tags/{candidate}",
         "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", source],
         check=True, stdout=subprocess.DEVNULL, timeout=120)
     progress["phase"] = "qualified index verification"
-    raw = same_digest(source, record["digest"])
-    same_digest(image + ":" + candidate[1:], record["digest"])
+    raw = same_digest(source, digest)
+    same_digest(tag_ref, digest)
     index = json.loads(raw)
     progress["phase"] = "native source identity verification"
+    manifests = {arch: native_manifest_digest(index, arch) for arch in ("amd64", "arm64")}
+    if len(set(manifests.values())) != 2 or (native is not None and manifests != native):
+        raise RuntimeError("Native manifest mismatch")
     identity_forms = set()
-    for arch in ("amd64", "arm64"):
-        digest = native_manifest_digest(index, arch)
-        if digest != record["native"][arch]:
-            raise RuntimeError("Native manifest mismatch")
+    for arch, manifest in manifests.items():
         config = json.loads(output("docker", "buildx", "imagetools", "inspect",
-            "--format", "{{json .Image}}", image + "@" + digest))
-        identity_forms.add(verify_image_identity(config, candidate, record["commit"],
-                                                record["repository"], arch, allow_legacy=True))
+            "--format", "{{json .Image}}", image + "@" + manifest))
+        identity_forms.add(verify_image_identity(config, candidate, commit, repository, arch, allow_legacy=True))
     if len(identity_forms) != 1:
         raise RuntimeError("Native image identity forms differ")
+    return raw, digest, manifests
+
+
+def promote(selected, progress=None, verify_only=False):
+    if progress is None:
+        progress = {}
+    tag, version, candidate, record = selected
+    image = "ghcr.io/" + record["repository"]
+    source = image + "@" + record["digest"]
+    raw, _, _ = verify_candidate(record["repository"], candidate, record["commit"],
+                                 digest=record["digest"], native=record["native"], progress=progress)
     if verify_only:
         return raw
     # Re-read release authority, main ancestry, exact tag and version absence.
