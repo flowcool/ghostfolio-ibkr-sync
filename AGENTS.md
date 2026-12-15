@@ -79,12 +79,14 @@ your own project. This project: `ghostfolio-ibkr-sync`.
 - **Lab gate before merge.** Test the PR image in the lab before merge when the
   PR changes financial logic, deduplication or activity identity, Ghostfolio
   authentication, transport or writes, the state or journal format, a recipe,
-  or a major dependency or base image. Connectors run the empty and golden
-  Ghostfolio labs. Recipes and the engine run an isolated collector lab with
-  synthetic fixtures. Other PRs need CI only.
-- **Lab gate at release.** Every release passes the same lab scenarios on its
-  exact digest. Promote that digest without a rebuild. Reuse the pre-merge proof
-  when the digest is identical.
+  or a major dependency or base image. Connectors replay the latest retained
+  production report offline with the PR code (private copy, off git) and compare
+  the decisions with the expected result; the lab runner needs a published image,
+  so the lab run moves to the release gate (Florent 2026-12-15). Recipes and the
+  engine run an isolated collector lab with synthetic fixtures. Other PRs need CI only.
+- **Lab gate at release.** Every release passes the empty and golden labs on its
+  exact digest. Use the activity-correction-review spec to select the scenarios.
+  Promote that digest without a rebuild.
 
 ## Working mode: fast-track
 
@@ -105,12 +107,19 @@ This mode replaces the global per-step ceremony. The invariants above still appl
 - **Release lab gate.** Publish the immutable RC digest before lab validation.
   Before an RC digest proceeds to production or stable promotion, require it
   to pass the versioned infra `lab.py` runner in both `ghostfolio-lab` (empty
-  first-install) and `ghostfolio-lab-golden` (golden-copy upgrade). A failed or
+  first-install) and `ghostfolio-lab-golden` (golden-copy upgrade). Two levels
+  (Florent 2026-12-15): a short regression when the reviewed changes leave the
+  correction contracts unchanged, the full correction scenarios otherwise; the
+  activity-correction-review spec owns the selection. Both levels write the same
+  qualification record. A failed or
   incomplete digest cannot proceed; supersede it with a new RC and run both
   scenarios for that new digest. The gate does not block image publication.
   Keep lab credentials separate from
   production; a production token must not authenticate to either lab. Stop both
-  instances after every run. Operational details live
+  instances after every run. Run full correction qualification by default.
+  Use the shorter regression only after the runner and release path can verify
+  the evidence required in [the release guide](docs/releasing.md#activity-review-qualification).
+  Operational details live
   in the shared knowledge concept `operations/ghostfolio/connector-lab.md`;
   executable commands remain versioned in the infra repository.
 - **Continue authorized work.** Continue through approved implementation, review and release preparation. Reuse the owning item and valid evidence. Split work only for an independent deliverable, repository boundary or new authorization. No mandatory soak, duration or daily-cycle count gates a release. Stable publication and production actions need their recorded GO.
@@ -130,6 +139,8 @@ This mode replaces the global per-step ceremony. The invariants above still appl
   Require CI green and a completed Pullfrog review of the head. Resolve actionable
   threads. Ignore CodeRabbit and the known sticky `pullfrog-approval` status;
   every other CI failure remains blocking. Docs-only PRs need CI only.
+  Renovate PRs need CI only, with no Pullfrog or CodeRabbit review; merge
+  them with `pr-ship`. A major dependency or base-image update keeps the lab gate.
   Open the PR yourself, then run `~/.agents/bin/pr-ship <n> --repo
   flowcool/ghostfolio-ibkr-sync` in one call. Exit 2 means re-run. Fix or answer
   actionable comments, resolve them and re-run. A pushed fix needs a review of

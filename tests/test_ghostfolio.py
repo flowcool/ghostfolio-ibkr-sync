@@ -558,7 +558,8 @@ def test_inactive_ids_kept_but_no_position_manual_or_dividend_evidence(monkeypat
     serve(monkeypatch, {"activities": rows, "count": len(rows)})
     ids, comments, pos = ghostfolio.ghost_get_existing_orders(CFG)
     assert ids == {"B"} and comments == {("acc", "dividend#KO#2026-08-01")}
-    assert all(not values for values in pos.values())
+    assert pos["dividend_activity_count"] == 1
+    assert all(not values for key, values in pos.items() if key != "dividend_activity_count")
 
 
 def test_other_source_cannot_back_yahoo_holding_or_manual_match(monkeypatch):

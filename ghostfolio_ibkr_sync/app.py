@@ -245,10 +245,6 @@ def process_account(config: dict[str, Any], ibkr_account_id: str, query_id: str,
     except InvalidActivityIdentityError:
         return {}, False
     ok = ok and selection_ok
-    decision = config.get("_corporate_decisions", {}).get(ibkr_account_id)
-    if decision is not None:
-        ok = ok and not decision["account_held"] and not decision["symbols"]
-
     # Create buys/dividends first. A server-skipped BUY cannot back a later SELL,
     # even in this account's batch. Dry-run uses proposed buys for simulation.
     account_result["accepted"] = 0
@@ -400,11 +396,13 @@ def select_account_activities(
             skipped_other += 1
             ok = False
             continue
-        if corporate_decision is not None and ca.candidate_held(corporate_decision, activity):
+        if corporate_decision is not None and ca.candidate_held(corporate_decision, activity, trade.get("isin")):
             if account_result is not None and account_result["held"] is not None:
                 account_result["held"].add(f"{ibkr_account_id}:{trade_id}")
-            log.warning("Corporate-action BUY/SELL candidate held for %s", activity["symbol"])
-            ok = False
+            if outcome is not None:
+                held_events = ca.candidate_event_holds(corporate_decision, activity, trade.get("isin"))
+                outcome.setdefault("corporate_candidate_holds", {}).setdefault(ibkr_account_id, set()).update(held_events)
+            log.info("Corporate-action BUY/SELL candidate held for %s", activity["symbol"])
             continue
         # The gate must use the same signed quantity the converted BUY/SELL will
         # add to Ghostfolio, while retaining raw fields for manual-entry matching.
@@ -787,7 +785,8 @@ def run_configured_sync(config: dict[str, Any], outcome: RunOutcome) -> int:
         except (RuntimeError, OSError):
             log.error("Corporate-action state unavailable; BUY/SELL held; cash keeps existing guards")
         config["_corporate_outcome"] = outcome
-        return _run_configured_sync(config, outcome)
+        code = _run_configured_sync(config, outcome)
+        return max(code, int(record_corporate_holds(config, outcome)))
     finally:
         config.pop("_corporate_store", None)
         if store is not None:
@@ -867,11 +866,9 @@ def _run_configured_sync(config: dict[str, Any], outcome: RunOutcome) -> int:
         else:
             record_failure(outcome, "ghost_startup", "activities_unavailable")
         return 1
-    dividend_count = (len(positions["dividend_evidence"]) if "dividend_evidence" in positions
-                      else len(existing_dividend_comments))
     log.info("Found %d existing trade activities, %d existing dividend activities and "
              "%d versioned identities in Ghostfolio",
-             len(existing_trade_ids), dividend_count,
+             len(existing_trade_ids), positions.get("dividend_activity_count", 0),
              len(positions.get("versioned_identities", set())))
 
     # Reparse retained bytes and reconcile before review can dispatch any PUT.
@@ -943,16 +940,32 @@ def _run_configured_sync(config: dict[str, Any], outcome: RunOutcome) -> int:
     if not all_unmapped:
         log.info("No unmapped ISINs in this run")
 
-    corporate_failed = any(d["account_held"] or d["symbols"]
-                           for d in config.get("_corporate_decisions", {}).values())
-    if corporate_failed:
-        record_failure(outcome, "corporate_actions", "trade_hold")
-    if failed_accounts or corporate_failed:
+    if failed_accounts:
         log.error("Sync completed with errors for %d of %d account(s): %s",
                   len(failed_accounts), len(account_ids), ", ".join(failed_accounts))
         return 1
 
     return 0
+
+
+def record_corporate_holds(config: dict[str, Any], outcome: RunOutcome) -> bool:
+    failed = False
+    decisions: dict[str, ca.Decision] = config.get("_corporate_decisions", {})
+    for source, decision in decisions.items():
+        if decision.get("account_guard", False):
+            record_failure(outcome, "corporate_actions", "account_guard", scope=source)
+            failed = True
+        candidates = outcome.get("corporate_candidate_holds", {}).get(source, set())
+        for key, event in decision["findings"].items():
+            if event.get("reviewed"):
+                log.warning("Reviewed corporate-action hold remains active: source=%s event=%s sha256=%s "
+                            "ISINs=%s reasons=%s; inspect the finding in %s",
+                            source, key, event["sha256"], event["isins"], event["reasons"],
+                            config.get("corporate_action_state_file"))
+            elif event["held"] or key in candidates:
+                record_failure(outcome, "corporate_actions", "trade_hold", scope=f"{source}:{key}")
+                failed = True
+    return failed
 
 
 def main() -> int:
@@ -985,18 +998,19 @@ def refresh_corporate_decisions(config: dict[str, Any], mapping: dict[str, str],
     store = config.get("_corporate_store")
     notification_state_safe = store is not None
     try:
-        proofs = ca.load_date_proofs(config.get("corporate_action_evidence_file"))
+        proofs, reviews = ca.load_evidence(config.get("corporate_action_evidence_file"))
         if store is not None:
             store["inputs"] += [Path(proof["document"]) for proof in proofs.values()]
             ca.check_store(store)
     except (RuntimeError, OSError, ValueError):
-        proofs = {}
+        proofs, reviews = {}, {}
         notification_state_safe = False
         log.error("Official corporate-action date evidence unavailable; affected events stay held")
     pairs = list(zip(config["account_ids"], config["query_ids"], strict=True))
     names = config.get("account_names") or config["account_ids"]
     targets = config.get("_source_accounts", {})
     prepared: dict[tuple[str, str], list[ca.Inventory]] = {}
+    source_inventories: dict[str, dict[str, ca.Inventory]] = {}
     unavailable: set[tuple[str, str]] = set()
     # Complete evidence acquisition for every owner before the first decision.
     for pair in pairs:
@@ -1010,6 +1024,8 @@ def refresh_corporate_decisions(config: dict[str, Any], mapping: dict[str, str],
             prepared[pair] = (ca.retain_report(store, xml, source, query, mapping,
                                                dates={key: proof["effective_date"] for key, proof in proofs.items()})
                               if store is not None else [current])
+            source_inventories.setdefault(source, {}).update(
+                (report["sha256"], report) for report in prepared[pair])
             if current["account_held"] or not current["section_present"]:
                 unavailable.add(pair)
         except (RuntimeError, OSError, ValueError, ParseError):
@@ -1033,19 +1049,33 @@ def refresh_corporate_decisions(config: dict[str, Any], mapping: dict[str, str],
     for source, query in pairs:
         pair = source, query
         target = targets.get(pair)
-        fallback: ca.Decision = {"account_held": True, "symbols": set(), "effective": {},
-                                 "findings": {}, "dates": {}, "normalized": set()}
-        reports = prepared.get(pair)
-        if reports is None or target is None:
+        previous = decisions.get(source)
+        fallback: ca.Decision = {"symbols": set(), "effective": {}, "findings": {}, "dates": {}, "normalized": set(),
+                                 "account_held": True, "account_guard": pair not in config.get("_source_failed", set())}
+        if previous is not None:
+            fallback = {**previous, "account_held": True,
+                        "account_guard": fallback["account_guard"] or previous.get("account_guard", False)}
+        if pair not in prepared or target is None:
             decisions[source] = fallback
             continue
+        reports = list(source_inventories[source].values())
         try:
             evidence: dict[str, dict[str, Any]] = {}
-            symbols = {symbol for report in reports for event in report["events"].values()
-                       if not set(event["reasons"]) - {"before_quantity_unproven", "effective_date_unproven"}
+            temporary = {key for report in reports for key, event in report["events"].items()
+                         if ca.temporary_instruments(reports, source, event)}
+            symbols_with_date_proof: set[str] = set()
+            for report in reports:
+                for key, event in report["events"].items():
+                    if key not in temporary and (source, key) in proofs:
+                        # A dated event can become eligible after its retained rows are merged.
+                        symbols_with_date_proof.update(event["symbols"])
+                        symbols_with_date_proof.update(mapping[isin] for isin in event["isins"] if isin in mapping)
+            symbols = {symbol for report in reports for key, event in report["events"].items()
+                       if key not in temporary
+                       and not set(event["reasons"]) - {"before_quantity_unproven", "effective_date_unproven"}
                        for row in event["rows"]
                        if (symbol := resolve_symbol(row.get("isin"), row.get("symbol"), mapping))}
-            for symbol in sorted(symbols):
+            for symbol in sorted(symbols & symbols_with_date_proof):
                 try:
                     evidence[symbol] = ghost_corporate_evidence(config, symbol)
                 except (RuntimeError, requests.RequestException):
@@ -1064,21 +1094,32 @@ def refresh_corporate_decisions(config: dict[str, Any], mapping: dict[str, str],
                 decision = ca.decide(reports, source, target, mapping, snapshot, evidence, proofs)
             if pair in shared_holds:
                 decision["account_held"] = True
-                log.warning("Corporate-action shared destination has unavailable or event-bearing owner evidence")
+                for event in decision["findings"].values():
+                    if not event["held"]:
+                        event["held"] = True
+                        event["reasons"].append("shared_destination_unproven")
+                log.info("Corporate-action shared destination has unavailable or event-bearing owner evidence")
             if store is None:
                 decision["account_held"] = True
+                decision["account_guard"] = True
             else:
+                ca.apply_event_reviews(decision, reports, source, reviews)
+            if previous is not None:
+                decision["account_held"] |= previous["account_held"]
+                decision["account_guard"] = decision.get("account_guard", False) or previous.get("account_guard", False)
+                decision["symbols"].update(previous["symbols"])
+                for key, event in previous["findings"].items():
+                    if event["held"] and not decision["findings"][key]["held"]:
+                        decision["findings"][key] = event
+            if store is not None:
                 ca.publish_findings(store, source, decision, proofs)
             for key, event in decision["findings"].items():
-                log.warning("Corporate action %s: held=%s reasons=%s conclusions=%s", key,
-                            event["held"], ",".join(event["reasons"]), event["conclusions"])
+                if not event.get("reviewed"):
+                    log.warning("Corporate action %s: held=%s reasons=%s conclusions=%s", key,
+                                event["held"], ",".join(event["reasons"]), event["conclusions"])
             for symbol, quantity in decision["effective"].items():
                 if symbol not in decision["symbols"] and not decision["account_held"]:
                     positions["qty"][(target, symbol)] = float(quantity)
-            previous = decisions.get(source)
-            if previous is not None:
-                decision["account_held"] = decision["account_held"] or previous["account_held"]
-                decision["symbols"].update(previous["symbols"])
             decisions[source] = decision
         except (RuntimeError, OSError, ValueError, ParseError):
             log.error("Corporate-action source/state evidence unavailable; account BUY/SELL held")
@@ -1086,7 +1127,8 @@ def refresh_corporate_decisions(config: dict[str, Any], mapping: dict[str, str],
     config["_corporate_decisions"] = decisions
     outcome = config.get("_corporate_outcome")
     if outcome is not None:
-        if any(decision["account_held"] or decision["symbols"] for decision in decisions.values()):
+        if any(decision.get("account_guard") or any(event["held"] and not event.get("reviewed")
+                   for event in decision["findings"].values()) for decision in decisions.values()):
             log.warning("Corporate-action holds require current source/destination proof; "
                         "CORPORATE_ACTION_STATE_FILE container path=%s; "
                         "CORPORATE_ACTION_EVIDENCE_FILE container path=%s; "

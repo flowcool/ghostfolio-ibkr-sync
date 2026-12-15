@@ -1314,7 +1314,7 @@ def process_review(state: ReviewState, config: dict[str, Any], events: dict[str,
 
         corporate_held = {event_id for event_id, event in events.items()
             if (decision := config.get("_corporate_decisions", {}).get(event["source account"])) is not None
-            and candidate_held(decision, event["payload"])}
+            and candidate_held(decision, event["payload"], event["isin"])}
         fresh, current_held = refresh_proposals(previous, events, current_rows, accounts, journal_bindings,
             reconciliation=config.get("activity_reconciliation", "off"), timezone=os.environ.get("TZ", "").strip(),
             held_events=corporate_held)
@@ -1595,6 +1595,8 @@ def apply_corporate_review_holds(config: dict[str, Any], proposals: dict[str, An
     for item in proposals.values():
         decision = config.get("_corporate_decisions", {}).get(item.get("source account"))
         proposed = item.get("proposed values")
-        if decision is not None and isinstance(proposed, dict) and candidate_held(decision, proposed):
+        source = item.get("source evidence")
+        isin = source.get("isin") if isinstance(source, dict) else None
+        if decision is not None and isinstance(proposed, dict) and candidate_held(decision, proposed, isin):
             item["actionable"] = False
             item["status"] = "corporate-action evidence holds BUY/SELL"

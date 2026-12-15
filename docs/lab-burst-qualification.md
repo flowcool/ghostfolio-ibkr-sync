@@ -1,8 +1,9 @@
 # RC activity-review long-chain qualification
 
-Qualify the exact connector RC digest in both `a-ghostfolio-lab` and
-`a-ghostfolio-lab-golden`. Use the versioned Infra lab runner from the selected
-stack directory. Reserve both labs in the operation issue. Retain private proof.
+Apply this procedure when the [release qualification rule](releasing.md#activity-review-qualification)
+requires the full correction scenarios. Qualify the exact connector RC digest
+in both `a-ghostfolio-lab` and `a-ghostfolio-lab-golden`. Use the versioned Infra
+lab runner from the selected stack directory. Reserve both labs in the operation issue. Retain private proof.
 Use the floating default Ghostfolio image. Record its version as information.
 Stop each instance after use. Verify the stop before releasing its reservation.
 
