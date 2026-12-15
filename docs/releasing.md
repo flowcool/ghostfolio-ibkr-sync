@@ -132,7 +132,12 @@ Tag format: `vX.Y.Z-rc.N`, with `N >= 1` and no leading zeros.
    guard as for stable, and publishes only `:X.Y.Z-rc.N`.
 2. **Validate.** Before an RC digest proceeds to production or stable
    promotion, require it to pass the versioned infra `lab.py` runner in both
-   isolated scenarios: empty first install and golden-copy upgrade. A failed or
+   isolated scenarios: empty first install and golden-copy upgrade. Use the
+   **smoke** level for every release: install, import, repeat without duplicate,
+   and exact preservation of the golden activities. Add the **full** level
+   (correction bursts, multi-account, fault and recovery) only when the release
+   changes Ghostfolio writes, activity-review corrections, or the journal or
+   state format. A failed or
    incomplete digest cannot proceed; publish a new RC for its fix and run both
    scenarios for that new digest. Stop both lab instances after the run. Lab
    credentials remain separate from production credentials. Production validation
