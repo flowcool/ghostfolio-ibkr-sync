@@ -23,6 +23,11 @@ concurrency:
   group: docker-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Authenticated Docker Hub pulls avoid anonymous pull failures. Runs without
+# the secrets (forks, Dependabot) keep anonymous pulls.
+env:
+  DOCKERHUB_LOGIN: ${{ secrets.DOCKERHUB_USERNAME != '' }}
+
 jobs:
   # Documentation-only PRs (docs/, openspec/, *.md, llms.txt) skip the dependency audit
   # and container steps; the test job runs focused documentation checks.
@@ -137,6 +142,12 @@ jobs:
         if: env.RUN_WORK == 'true'
         with:
           persist-credentials: false
+      - name: Log in to Docker Hub for authenticated pulls
+        if: env.DOCKERHUB_LOGIN == 'true' && env.RUN_WORK == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         if: env.RUN_WORK == 'true'
       - name: Build without publishing
