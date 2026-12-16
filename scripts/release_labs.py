@@ -14,6 +14,7 @@ import yaml
 from release_rehearsal import LABS
 
 LEASE_CONTRACT = "d962e1eb45566966aa4b9776684363f98de54f7d"
+EVIDENCE_VERIFIER_CONTRACT = "796a293aded2174fd1d1d7a3ae4bc872743378c4"
 LAB_STACKS = Path("stacks/a")
 LAB_SCRIPT = Path("ghostfolio/scripts/lab.py")
 QUALIFICATION_SCRIPT = Path("scripts/ghostfolio/qualify_ibkr_corrections.py")
@@ -24,19 +25,25 @@ def git_text(root, *arguments):
     return subprocess.check_output(["git", "-C", str(root), *arguments], text=True, timeout=15).strip()
 
 
-def verify_infra(root, revision):
+def verify_infra(root, revision, *, require_evidence_verifier=False):
     if (root.name != "repo" or Path(git_text(root, "rev-parse", "--show-toplevel")) != root
             or git_text(root, "remote", "get-url", "origin") != GIT_ORIGIN
             or git_text(root, "rev-parse", "HEAD") != revision
             or git_text(root, "status", "--porcelain")):
         raise RuntimeError("Infra checkout differs from the clean pinned canonical repository")
-    for ancestor, descendant in ((LEASE_CONTRACT, revision), (revision, "refs/remotes/origin/main")):
+    checks = [
+        (LEASE_CONTRACT, revision, "Pinned Infra revision must include the shared lease contract"),
+        (revision, "refs/remotes/origin/main", "Pinned Infra revision must be on main"),
+    ]
+    if require_evidence_verifier:
+        checks.append((EVIDENCE_VERIFIER_CONTRACT, revision, "Pinned Infra revision must include the evidence verifier"))
+    for ancestor, descendant, error in checks:
         result = subprocess.run(
             ["git", "-C", str(root), "merge-base", "--is-ancestor", ancestor, descendant],
             capture_output=True, timeout=15,
         )
         if result.returncode:
-            raise RuntimeError("Pinned Infra revision must be on main and include the shared lease contract")
+            raise RuntimeError(error)
     entrypoints = (LAB_STACKS / instance.removeprefix("a-") / LAB_SCRIPT for instance in LABS.values())
     for relative in (*entrypoints, QUALIFICATION_SCRIPT):
         path = root / relative
@@ -105,6 +112,10 @@ def release_lease(directory, state):
     lab_command(directory, state, "lease-release", "--lease-labs", "both")
 
 
+def qualification_image(state):
+    return "ghcr.io/" + state["plan"]["repository"] + "@" + state["candidate_digest"]
+
+
 def check_runner_binding(directory, state):
     root = Path(state["infra_checkout"])
     verify_infra(root, state["plan"]["infra_commit"])
@@ -112,24 +123,49 @@ def check_runner_binding(directory, state):
     if binding != {
             "infra_revision": state["plan"]["infra_commit"],
             "script_sha256": hashlib.sha256((root / QUALIFICATION_SCRIPT).read_bytes()).hexdigest(),
+            "image": qualification_image(state),
+            "mode": state["plan"].get("lab_mode", "full"),
     }:
-        raise RuntimeError("Qualification runner changed during the release")
+        raise RuntimeError("Qualification runner binding differs from the release plan")
+
+
+def qualification_command(directory, state):
+    return [
+        sys.executable, str(Path(state["infra_checkout"]) / QUALIFICATION_SCRIPT),
+        "--qualification-image", qualification_image(state),
+        "--output", str(directory / state["lab_evidence"]),
+        "--mode", state["plan"].get("lab_mode", "full"),
+    ]
 
 
 def run_qualification(directory, state):
     owned_lease(directory, state)
-    root = Path(state["infra_checkout"])
-    image = "ghcr.io/" + state["plan"]["repository"] + "@" + state["candidate_digest"]
-    output = directory / state["lab_evidence"]
     env = os.environ.copy()
     env.pop("LAB_LEASE_ROOT", None)
     env["LAB_LEASE_TOKEN_FILE"] = str(directory / "lease-token")
     subprocess.run(
-        [sys.executable, str(root / QUALIFICATION_SCRIPT), "--qualification-image", image,
+        [*qualification_command(directory, state),
          "--product-checkout", state["product_checkout"], "--product-python", state["product_python"],
-         "--operation-ref", state["operation_ref"], "--output", str(output)],
-        cwd=root, env=env, check=True, timeout=10800,
+         "--operation-ref", state["operation_ref"]],
+        cwd=state["infra_checkout"], env=env, check=True, timeout=10800,
     )
+
+
+def verify_qualification_evidence(directory, state):
+    mode = state["plan"].get("lab_mode", "full")
+    result = subprocess.run(
+        [*qualification_command(directory, state), "--verify-evidence"],
+        cwd=state["infra_checkout"], capture_output=True, text=True, timeout=60,
+    )
+    if result.returncode:
+        raise RuntimeError(f"Qualification evidence verifier failed for {mode} with status {result.returncode}")
+    try:
+        verdict = json.loads(result.stdout)
+    except ValueError as error:
+        raise RuntimeError("Qualification evidence verifier returned invalid JSON") from error
+    if (not isinstance(verdict, dict) or verdict.get("accepted") is not True
+            or verdict.get("mode") != mode or verdict.get("reasons") != []):
+        raise RuntimeError(f"Qualification evidence was not accepted for {mode}")
 
 
 def docker_output(*arguments):

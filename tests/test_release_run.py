@@ -13,6 +13,14 @@ ROOT = Path(__file__).parents[1]
 SCRIPT = ROOT / "scripts/release_run.py"
 COMMIT = "a" * 40
 PREVIOUS = "sha256:" + "b" * 64
+REGRESSION_OPTIONS = {
+    "infra_commit": "c" * 40,
+    "lab_mode": "regression",
+    "prior_full_revision": "f" * 40,
+    "prior_full_digest": PREVIOUS,
+    "prior_full_evidence_ref": "retained-full-proof",
+    "scope_decision_ref": "reviewed-scope",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -64,6 +72,55 @@ def test_authorization_rejects_bad_tag_order():
     result = command(*args)
     assert result.returncode != 0
     assert "not on locally fetched origin/main" in result.stderr
+
+
+def test_qualification_plan_records_selection_and_binds_references(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    import release_run as release
+
+    path = tmp_path / "plan.json"
+    default = command(*plan_args())
+    assert default.returncode == 0, default.stderr
+    legacy = json.loads(default.stdout)
+    assert legacy.pop("lab_mode") == "full"
+    path.write_text(json.dumps(legacy))
+    assert release.plan_from_file(path) == (legacy, hashlib.sha256(path.read_bytes()).hexdigest())
+
+    options = [item for name, value in REGRESSION_OPTIONS.items()
+               for item in ("--" + name.replace("_", "-"), value)]
+    selected = command(*plan_args(), *options)
+    assert selected.returncode == 0, selected.stderr
+    path.write_text(selected.stdout)
+    plan, approved_hash = release.plan_from_file(path)
+    assert approved_hash == hashlib.sha256(selected.stdout.encode()).hexdigest()
+    assert {name: plan[name] for name in REGRESSION_OPTIONS} == REGRESSION_OPTIONS
+    for field in ("prior_full_evidence_ref", "scope_decision_ref"):
+        path.write_text(json.dumps({**plan, field: "another-record"}, indent=2) + "\n")
+        assert release.plan_from_file(path)[1] != approved_hash
+
+    plan.pop("lab_mode")
+    path.write_text(json.dumps(plan))
+    with pytest.raises(ValueError, match="only apply to regression"):
+        release.plan_from_file(path)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("infra_commit", None),
+    ("prior_full_revision", None),
+    ("prior_full_revision", "main"),
+    ("prior_full_digest", None),
+    ("prior_full_digest", "latest"),
+    ("prior_full_evidence_ref", None),
+    ("scope_decision_ref", " "),
+])
+def test_qualification_plan_rejects_missing_or_invalid_regression_input(field, value):
+    options = {**REGRESSION_OPTIONS, field: value}
+    arguments = [item for name, value in options.items() if value is not None
+                 for item in ("--" + name.replace("_", "-"), value)]
+    result = command(*plan_args(), *arguments)
+    assert result.returncode == 2
+    assert "Regression requires" in result.stderr
+    assert not result.stdout
 
 
 def run_plan(tmp_path):
@@ -333,6 +390,7 @@ def test_live_stopped_proof_uses_each_instances_canonical_entrypoint(tmp_path, m
     monkeypatch.setattr(labs, "verify_infra", lambda *args: None)
     monkeypatch.setattr(labs.subprocess, "run", observe)
     monkeypatch.setattr(live, "check_runner_binding", lambda *args: None)
+    monkeypatch.setattr(live, "verify_qualification_evidence", lambda *args: None)
     monkeypatch.setattr(live, "owned_lease", lambda directory, state: state["reservation"])
     live.verify_labs(tmp_path, state, lambda directory, state, observations: None)
     stacks = [root / "stacks/a" / name for name in ("ghostfolio-lab", "ghostfolio-lab-golden")]
@@ -340,15 +398,30 @@ def test_live_stopped_proof_uses_each_instances_canonical_entrypoint(tmp_path, m
                       ["verify-stopped", "--instance", "a-" + stack.name]) for stack in stacks]
 
 
-def test_live_worker_uses_candidate_and_stopped_labs_before_promotion(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode,verdict", [
+    ("full", "accepted"),
+    ("regression", "accepted"),
+    ("regression", "rejected"),
+    ("regression", "wrong-mode"),
+    ("regression", "invalid-json"),
+    ("regression", "nonzero"),
+])
+def test_live_worker_uses_candidate_and_stopped_labs_before_promotion(tmp_path, monkeypatch, mode, verdict):
     monkeypatch.syspath_prepend(str(SCRIPT.parent))
     import release_live as live
+    import release_labs as labs
     import release_run as release
     import release_rehearsal as rehearsal
 
-    plan = release.make_plan(COMMIT, "v4.3.12-rc.1", "v4.3.11", PREVIOUS, "c" * 40)
+    options = REGRESSION_OPTIONS if mode == "regression" else {"infra_commit": "c" * 40}
+    plan = release.make_plan(COMMIT, "v4.3.12-rc.1", "v4.3.11", PREVIOUS, **options)
+    infra = tmp_path / "repo"
+    runner = infra / labs.QUALIFICATION_SCRIPT
+    runner.parent.mkdir(parents=True)
+    runner.write_text("# fake runner\n")
     state = {"plan": plan, "pending": None, "reservation": None, "completed": [], "status": "ready",
-             "operation_ref": "release-test", "lab_evidence": "labs"}
+             "operation_ref": "release-test", "lab_evidence": "labs", "infra_checkout": str(infra),
+             "product_checkout": "/synthetic/product", "product_python": "/synthetic/python"}
     calls = []
     lease_id = "d" * 16
     candidate_digest = "sha256:" + "e" * 64
@@ -373,12 +446,41 @@ def test_live_worker_uses_candidate_and_stopped_labs_before_promotion(tmp_path, 
             assert "verify-attestation" in calls and calls.count("verify-stopped") == 4
             calls.append("publish-stable")
 
-    def qualify(directory, state):
-        assert state["candidate_digest"] == candidate_digest
-        assert release.read(directory / "state.json")["pending"] == "labs"
-        (directory / "synthetic-services").mkdir()
-        release.save(directory / "synthetic-services/reservation.json", {"owner": lease_id, "status": "active"})
-        rehearsal.write_observation(directory, "labs", state, None, release.save)
+    def run(command, **kwargs):
+        if command[0] == "gh":
+            assert command[1:4] == ["release", "upload", plan["candidate"]]
+            assert calls[-1] == "verify-evidence"
+            calls.append("upload")
+            return
+        image = f"ghcr.io/{plan['repository']}@{candidate_digest}"
+        common = [sys.executable, str(runner), "--qualification-image", image,
+                  "--output", str(tmp_path / "labs"), "--mode", mode]
+        assert Path(kwargs["cwd"]) == infra
+        if "--verify-evidence" in command:
+            assert command == [*common, "--verify-evidence"]
+            calls.append("verify-evidence")
+            payload = {"accepted": verdict != "rejected", "mode": "full" if verdict == "wrong-mode" else mode,
+                       "reasons": ["missing result"] if verdict == "rejected" else []}
+            status = 1 if verdict in ("nonzero", "rejected") else 0
+            return subprocess.CompletedProcess(command, status,
+                                               "" if verdict == "invalid-json" else json.dumps(payload), "")
+        assert command == [*common, "--product-checkout", state["product_checkout"],
+                           "--product-python", state["product_python"], "--operation-ref", state["operation_ref"]]
+        assert release.read(tmp_path / "state.json")["pending"] == "labs"
+        (tmp_path / "synthetic-services").mkdir()
+        release.save(tmp_path / "synthetic-services/reservation.json", {"owner": lease_id, "status": "active"})
+        rehearsal.write_observation(tmp_path, "labs", state, None, release.save)
+        release.save(tmp_path / "labs/runner-binding.json", {
+            "mode": mode, "image": image, "infra_revision": plan["infra_commit"],
+            "script_sha256": hashlib.sha256(runner.read_bytes()).hexdigest(),
+        })
+        for instance in rehearsal.LABS.values():
+            path = tmp_path / "labs" / instance / "result.json"
+            result = release.read(path)
+            result["mode"] = mode
+            if mode == "regression":
+                result.pop("burst_scenarios")
+            release.save(path, result)
         calls.append("qualify")
 
     def attestation(repository, tag, commit):
@@ -397,18 +499,27 @@ def test_live_worker_uses_candidate_and_stopped_labs_before_promotion(tmp_path, 
     monkeypatch.setattr(live, "create_release", create)
     monkeypatch.setattr(live, "observe_build", lambda state, tag, prerelease: 10 if prerelease else 20)
     monkeypatch.setattr(live, "verify_candidate", lambda *args, **kwargs: (b"", candidate_digest, native))
-    monkeypatch.setattr(live, "run_qualification", qualify)
-    monkeypatch.setattr(live, "check_runner_binding", lambda *args: None)
+    monkeypatch.setattr(labs, "owned_lease", owned)
+    monkeypatch.setattr(labs, "verify_infra", lambda *args: None)
     monkeypatch.setattr(live, "lab_command", lambda *args, **kwargs: calls.append(args[2]))
     monkeypatch.setattr(live, "candidate_qualification", attestation)
     monkeypatch.setattr(live, "latest_release", lambda plan: plan["stable"])
     monkeypatch.setattr(live, "same_digest", lambda reference, digest: calls.append((reference, digest)))
-    monkeypatch.setattr(live.subprocess, "run", lambda command, **kwargs: calls.append(command[2]))
+    monkeypatch.setattr(live.subprocess, "run", run)
+
+    if verdict != "accepted":
+        with pytest.raises(RuntimeError, match="Qualification evidence"):
+            live.supervise(tmp_path, state, release.PHASES, release.save, release.lab_attestation)
+        held = release.read(tmp_path / "state.json")
+        assert held["status"] == "held" and held["pending"] == "labs"
+        assert calls == ["acquire", "publish-candidate", "qualify", "verify-stopped", "verify-stopped", "verify-evidence"]
+        assert not (tmp_path / "lab-qualification.json").exists()
+        return
 
     live.supervise(tmp_path, state, release.PHASES, release.save, release.lab_attestation)
     assert release.read(tmp_path / "state.json")["status"] == "complete"
-    assert calls == ["acquire", "publish-candidate", "qualify", "verify-stopped", "verify-stopped", "upload",
-                     "verify-attestation", "verify-stopped", "verify-stopped", "verify-attestation",
+    assert calls == ["acquire", "publish-candidate", "qualify", "verify-stopped", "verify-stopped", "verify-evidence",
+                     "upload", "verify-attestation", "verify-stopped", "verify-stopped", "verify-evidence", "verify-attestation",
                      "publish-stable", ("ghcr.io/flowcool/ghostfolio-ibkr-sync:4.3.12", candidate_digest),
                      ("ghcr.io/flowcool/ghostfolio-ibkr-sync:latest", candidate_digest), "release-lease"]
 

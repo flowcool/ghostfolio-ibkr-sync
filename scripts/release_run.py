@@ -24,6 +24,7 @@ REPOSITORY = "flowcool/ghostfolio-ibkr-sync"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 PHASES = ("candidate", "labs", "attestation", "stable")
+REGRESSION_FIELDS = ("prior_full_revision", "prior_full_digest", "prior_full_evidence_ref", "scope_decision_ref")
 
 
 def require(condition, message):
@@ -31,13 +32,22 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def make_plan(commit, candidate, previous_tag, previous_digest, infra_commit=None):
+def make_plan(commit, candidate, previous_tag, previous_digest, infra_commit=None, *,
+              lab_mode="full", prior_full_revision=None, prior_full_digest=None,
+              prior_full_evidence_ref=None, scope_decision_ref=None):
     rc = RC_TAG.fullmatch(candidate)
     previous = STABLE_TAG.fullmatch(previous_tag)
     require(COMMIT.fullmatch(commit) and rc and previous and DIGEST.fullmatch(previous_digest),
             "Use a full commit, exact RC and stable tags and a rollback digest")
     require(tuple(map(int, rc.groups()[:3])) > tuple(map(int, previous.groups())),
             "The release must be newer than the previous stable release")
+    require(lab_mode in ("full", "regression"), "Lab mode must be full or regression")
+    regression = {
+        "prior_full_revision": prior_full_revision,
+        "prior_full_digest": prior_full_digest,
+        "prior_full_evidence_ref": prior_full_evidence_ref,
+        "scope_decision_ref": scope_decision_ref,
+    }
     plan = {
         "schema": 1,
         "repository": REPOSITORY,
@@ -46,10 +56,23 @@ def make_plan(commit, candidate, previous_tag, previous_digest, infra_commit=Non
         "stable": candidate.split("-rc.", 1)[0],
         "previous_tag": previous_tag,
         "previous_digest": previous_digest,
+        "lab_mode": lab_mode,
     }
     if infra_commit is not None:
         require(COMMIT.fullmatch(infra_commit), "Use a full Infra commit for a live release")
         plan["infra_commit"] = infra_commit
+    if lab_mode == "regression":
+        require(infra_commit is not None
+                and isinstance(prior_full_revision, str) and COMMIT.fullmatch(prior_full_revision)
+                and isinstance(prior_full_digest, str) and DIGEST.fullmatch(prior_full_digest)
+                and all(isinstance(ref, str) and ref.strip() and ref.isprintable()
+                        for ref in (prior_full_evidence_ref, scope_decision_ref)),
+                "Regression requires a pinned Infra commit, prior full revision and digest, "
+                "an evidence reference and a scope decision reference")
+        plan.update(regression)
+    else:
+        require(all(value is None for value in regression.values()),
+                "Prior full proof and scope decision references only apply to regression")
     return plan
 
 
@@ -69,7 +92,10 @@ def plan_from_file(path):
     raw = path.read_bytes()
     data = json.loads(raw)
     expected = make_plan(*(data[key] for key in ("commit", "candidate", "previous_tag", "previous_digest")),
-                         infra_commit=data.get("infra_commit"))
+                         infra_commit=data.get("infra_commit"), lab_mode=data.get("lab_mode", "full"),
+                         **{key: data.get(key) for key in REGRESSION_FIELDS})
+    if "lab_mode" not in data:
+        del expected["lab_mode"]
     require(data == expected, "The release plan differs from the supported plan")
     return expected, hashlib.sha256(raw).hexdigest()
 
@@ -191,7 +217,8 @@ def lab_attestation(directory, state, observed):
                 and result.get("broker_requests") == 0 and result.get("operation_ref") == state["operation_ref"]
                 and type(baseline) is int and (baseline == 0 if key == "empty" else baseline > 0),
                 f"{key} lab proof differs from the release plan")
-        verify_correction_results(result)
+        if plan.get("lab_mode", "full") == "full":
+            verify_correction_results(result)
         labs[key] = {"status": "PASS", "cleanup": "stopped", "evidence_sha256": hashlib.sha256(raw).hexdigest()}
     return qualification({
         "schema": 1, "repository": plan["repository"], "rc_tag": plan["candidate"],
@@ -388,6 +415,9 @@ def arguments(argv):
     for option in ("commit", "candidate", "previous-tag", "previous-digest"):
         plan.add_argument("--" + option, required=True)
     plan.add_argument("--infra-commit")
+    plan.add_argument("--lab-mode", choices=("full", "regression"), default="full")
+    for field in REGRESSION_FIELDS:
+        plan.add_argument("--" + field.replace("_", "-"))
     start = commands.add_parser("start")
     start.add_argument("plan", type=Path)
     start.add_argument("directory", type=Path)
@@ -409,11 +439,13 @@ def main(argv=None):
     args = arguments(argv)
     try:
         if args.command == "plan":
-            plan = make_plan(args.commit, args.candidate, args.previous_tag, args.previous_digest, args.infra_commit)
+            plan = make_plan(args.commit, args.candidate, args.previous_tag, args.previous_digest, args.infra_commit,
+                             lab_mode=args.lab_mode, **{key: getattr(args, key) for key in REGRESSION_FIELDS})
             verify_main_commit(plan["commit"])
             print(json.dumps(plan, indent=2))
         elif args.command == "rehearse":
             plan, _ = plan_from_file(args.plan)
+            require(plan.get("lab_mode", "full") == "full", "Rehearsal only supports full qualification plans")
             directory = args.directory.absolute()
             initialize(directory, plan)
             if args.detached:
