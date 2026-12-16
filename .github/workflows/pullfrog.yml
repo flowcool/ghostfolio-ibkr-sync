@@ -23,25 +23,41 @@ jobs:
       pull-requests: read
     steps:
       # Local addition: documentation-only PRs (docs/, openspec/, *.md) and
-      # Renovate PRs are not reviewed. Fails open: without a PR number or file
-      # list, the review runs.
-      - name: Skip documentation-only and Renovate PRs
+      # Renovate PRs whose every commit is from renovate[bot] are not reviewed.
+      # Keeps the review enabled when required PR data is unavailable.
+      - name: Check documentation and Renovate review exemptions
         id: scope
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_NAME: ${{ inputs.name }}
+        shell: bash
         run: |
           review=true
           pr=$(printf '%s' "$RUN_NAME" | sed -nE 's/^Review (new commits on )?#([0-9]+).*/\2/p')
-          if [ -n "$pr" ]; then
-            author=$(gh pr view "$pr" --repo "$GITHUB_REPOSITORY" --json author --jq '.author.login' || true)
+          if [ -n "$pr" ] && metadata=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" \
+              --jq '{author: .user.login, count: .commits, head: .head.sha}'); then
+            author=$(jq -r '.author // empty' <<< "$metadata")
             case "$author" in
-              app/renovate|renovate\[bot\]) review=false ;;
+              app/renovate|renovate\[bot\])
+                # Verify completeness as the REST endpoint can cap the list.
+                if gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$pr/commits?per_page=100" |
+                    jq -e --argjson pr "$metadata" '
+                      add // [] |
+                      length > 0 and length == $pr.count and
+                      any(.[]; .sha == $pr.head) and
+                      all(.[]; .author.login == "renovate[bot]")
+                    ' >/dev/null; then
+                  review=false
+                fi
+                ;;
+              '') ;;
+              *)
+                if files=$(gh pr diff "$pr" --repo "$GITHUB_REPOSITORY" --name-only) &&
+                    [ -n "$files" ] && ! printf '%s\n' "$files" | grep -vE '^(docs/|openspec/)|\.md$' >/dev/null; then
+                  review=false
+                fi
+                ;;
             esac
-            files=$(gh pr diff "$pr" --repo "$GITHUB_REPOSITORY" --name-only || true)
-            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^(docs/|openspec/)|\.md$'; then
-              review=false
-            fi
           fi
           echo "review=$review" >> "$GITHUB_OUTPUT"
       - name: Checkout code
