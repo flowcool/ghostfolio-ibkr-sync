@@ -428,8 +428,8 @@ regression mode and the release path validates its result.
    baseline. Verify both labs stopped.
 4. Verify the selected mode and both exact-digest results before attestation.
    Keep the scope review and prior full proof with the candidate evidence.
-   Hash the current run results in `lab-qualification.json`. Release automation
-   follows the full path until it can verify the same proof.
+   Hash the current run results in `lab-qualification.json`. To use the shorter
+   run with the worker, follow [Automated release](#automated-release).
 
 Use the current full runner if any of these checks are missing. A failed
 candidate needs a new digest with the applicable lab proof.
@@ -482,7 +482,7 @@ INFO logs do not include them. This setting does not authorize any live operatio
 
 Use the rehearsal to check the release sequence without GitHub, a registry,
 the brokers or the shared labs. It writes synthetic service results in a new
-private run directory.
+private run directory. Use a full-mode plan for rehearsal.
 
 ```bash
 run_root=$(mktemp -d)
@@ -511,10 +511,34 @@ for GitHub. Prepare a clean worker checkout, a clean product checkout at the
 release commit and the canonical Infra checkout. Make the product development
 interpreter available to the Infra harness.
 
-Generate a plan with the exact Infra revision using `plan --infra-commit SHA`
-and the release arguments shown above. Obtain approval for the plan, including
-the release commit, candidate and stable tags and the rollback digest. Record
-the approval reference and the SHA-256 of the plan file.
+Generate a plan with the release arguments shown above. Use
+`plan --infra-commit SHA` to pin the Infra revision. Use a revision on Infra
+main that includes commit `796a293a` and its evidence verifier.
+
+The worker uses `--lab-mode full` by default. It also reads older plans
+without a lab mode as full plans. For an eligible release, check the prior
+full proof and record the scope decision as described in
+[Select the tests](#select-the-tests). Generate its plan with these arguments.
+
+```bash
+python3 scripts/release_run.py plan \
+  --commit "$release_commit" --candidate "$candidate_tag" \
+  --previous-tag "$previous_tag" --previous-digest "$previous_digest" \
+  --infra-commit "$infra_commit" --lab-mode regression \
+  --prior-full-revision "$prior_full_revision" \
+  --prior-full-digest "$prior_full_digest" \
+  --prior-full-evidence-ref "$prior_full_evidence_ref" \
+  --scope-decision-ref "$scope_decision_ref" > "$plan_file"
+```
+
+Use the full prior Git revision and the immutable `sha256:` digest. Use
+references that let the maintainer find the retained proof and scope decision.
+Retain the approved plan with the private release evidence.
+
+Obtain approval for the exact plan. Review the release commit, candidate and
+stable tags, rollback digest, lab mode, and any regression references. Record
+the approval reference and the SHA-256 of the plan file. The worker refuses an
+incomplete regression plan. Use a full plan if the shorter run is ineligible.
 
 ```bash
 python3 scripts/release_run.py start "$plan_file" "$run_directory" \
@@ -528,7 +552,10 @@ prints the detached unit name. Follow the phases with
 `journalctl --user -u UNIT`. Run `status "$run_directory"` to read the last
 durable state. The worker acquires both shared lab leases before publication.
 It retains the lease through verification of the stable release. The worker
-uploads only the approved qualification record and verifies the stable and
+checks the stopped status of both labs. It then uses Infra's
+`--verify-evidence` with the selected mode and exact candidate digest.
+A rejected verdict holds the release before the worker uploads the
+qualification record. During promotion, the worker verifies the stable and
 latest digests.
 
 If a phase stops, preserve the run directory and its lease token file.

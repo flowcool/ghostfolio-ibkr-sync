@@ -10,7 +10,8 @@ import time
 from promote_release_image import candidate_qualification, same_digest, verify_candidate
 from release_image import RC_TAG
 from release_labs import (acquire_lease, check_runner_binding, git_text, lab_command, lease_status,
-                          owned_lease, release_lease, run_qualification, verify_infra)
+                          owned_lease, release_lease, run_qualification, verify_infra,
+                          verify_qualification_evidence)
 from release_rehearsal import LABS
 
 
@@ -32,7 +33,7 @@ def verify_product(state):
 
 def verify_inputs(state):
     verify_product(state)
-    verify_infra(Path(state["infra_checkout"]), state["plan"]["infra_commit"])
+    verify_infra(Path(state["infra_checkout"]), state["plan"]["infra_commit"], require_evidence_verifier=True)
     missing = [command for command in ("gh", "docker", "cosign") if shutil.which(command) is None]
     if missing:
         raise RuntimeError("Missing release tools: " + ", ".join(missing))
@@ -120,6 +121,7 @@ def verify_labs(directory, state, lab_attestation, *, released=False):
         lease_id = owned_lease(directory, state)
         for instance in LABS.values():
             lab_command(directory, state, "verify-stopped", instance=instance)
+    verify_qualification_evidence(directory, state)
     return lab_attestation(directory, state, {"lease": lease_id, "stopped": list(LABS.values())})
 
 
