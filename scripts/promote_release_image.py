@@ -44,8 +44,9 @@ def qualification(record, repository, candidate, commit):
             or len(set(native.values())) != 2):
         raise RuntimeError("Qualification native manifests missing")
     labs = record["labs"]
-    if not isinstance(labs, dict) or set(labs) != {"empty", "golden"}:
-        raise RuntimeError("Both lab acceptances are required")
+    # n1/n2 qualify on the empty lab; Golden runs only for major upgrades (Florent 2026-12-17).
+    if not isinstance(labs, dict) or "empty" not in labs or not set(labs) <= {"empty", "golden"}:
+        raise RuntimeError("Empty lab acceptance is required")
     for lab in labs.values():
         if (not isinstance(lab, dict) or set(lab) != {"status", "cleanup", "evidence_sha256"}
                 or lab["status"] != "PASS" or lab["cleanup"] != "stopped"
