@@ -8,6 +8,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_WORKFLOWS = {
+    "ubuntu26-trial.yml": 3,
     'docker-publish.yml': 2,
     'release-image.yml': 4,
     'recover-release-image.yml': 1,
