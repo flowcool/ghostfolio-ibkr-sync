@@ -445,7 +445,7 @@ regression mode and the release path validates its result.
 4. Verify the selected mode and both exact-digest results before attestation.
    Keep the scope review and prior full proof with the candidate evidence.
    Hash the current run results in `lab-qualification.json`. To use the shorter
-   run with the worker, follow [Automated release](#automated-release).
+   run with the shared runner, follow [Shared release runner](#shared-release-runner).
 
 Use the current full runner if any of these checks are missing. A failed
 candidate needs a new digest with the applicable lab proof.
@@ -494,90 +494,67 @@ adoption needs a separate downstream change. No sibling writer or pin changes.
 Lab acceptance needs `LOG_LEVEL=DEBUG` for the bounded `LAB_EVIDENCE` records.
 INFO logs do not include them. This setting does not authorize any live operation.
 
-## Release runner rehearsal
+## Shared release runner
 
-Use the rehearsal to check the release sequence without GitHub, a registry,
-the brokers or the shared labs. It writes synthetic service results in a new
-private run directory. Use a full-mode plan for rehearsal.
+The shared runner in Infra executes the release gate for this connector. It
+replaces the in-repo scripts `release_run.py`, `release_live.py`,
+`release_labs.py` and `release_rehearsal.py`. Those scripts are superseded and
+stay in the repository for history only. Do not use them for a new release.
 
-```bash
-run_root=$(mktemp -d)
-python3 scripts/release_run.py plan \
-  --commit "$(git rev-parse origin/main)" --candidate v4.3.12-rc.1 \
-  --previous-tag v4.3.11 \
-  --previous-digest sha256:d77891ed2e9c68ea3ff124386a878df48d53df0dcf22ebf509074a3df74790b5 \
-  > "$run_root/plan.json"
-XDG_RUNTIME_DIR="/run/user/$(id -u)" python3 scripts/release_run.py rehearse \
-  "$run_root/plan.json" "$run_root/run" --detached
-python3 scripts/release_run.py status "$run_root/run"
-```
+Canonical procedure: `docs/runbooks/ghostfolio-release.md` in the Infra
+repository (`flowcool/mylittlemess`). The connector profile is `ibkr`.
 
-Read the status again after the worker finishes. Expect `mode: rehearsal`
-and `status: complete`. Use the printed unit name to read phase changes
-with `journalctl --user -u UNIT`. For an interrupted rehearsal, use
-`reconcile "$run_root/run"` to read exact one-shot and journal evidence.
-Use `resume "$run_root/run"` to recheck the evidence. A missing result
-holds the release. The rehearsal only updates its own directory.
+Prerequisites: a clean pinned Infra checkout, a clean checkout of this
+repository at the release commit, a Python environment with the development
+dependencies, and `gh`, Docker with Buildx and `cosign`. Run a live release
+outside all source checkouts.
 
-## Automated release
+1. **Plan** (read-only). Run it from the Infra checkout.
 
-Use the lab host with a running systemd user manager. Make `gh`, Docker with
-Buildx, and `cosign` available to its environment. Use the maintainer account
-for GitHub. Prepare a clean worker checkout, a clean product checkout at the
-release commit and the canonical Infra checkout. Make the product development
-interpreter available to the Infra harness.
+   ```bash
+   python3 scripts/ghostfolio/release_run.py plan ibkr --tier auto \
+     --infra-commit "$infra_commit" --version vX.Y.Z --commit "$release_commit" \
+     > plan.json
+   ```
 
-Generate a plan with the release arguments shown above. Use
-`plan --infra-commit SHA` to pin the Infra revision. Use a revision on Infra
-main that includes commit `796a293a` and its evidence verifier.
+   `--tier auto` reads the `release-tier` labels of the PRs merged into `main`
+   since the last stable release and takes the highest tier. A missing,
+   duplicate or unknown label counts as n2. Check `tier_basis` in the plan. Use
+   `--tier n0|n1|n2` only to raise the tier. Without `--version` the plan only
+   bumps the patch number; set the version for a real release.
+2. **Choose the tier.** n0: stable release, no RC, no lab. n1: RC, then the
+   short regression (`--mode regression`) in both labs. n2: RC, then the full
+   scenarios (`--mode full`) in both labs. See [Release tier](#release-tier).
+3. **Reuse proof (`--reuse`).** Pass `--reuse reuse.json` to `plan` to skip a lab
+   run. The file holds the digest, the mode and both lab records of an earlier
+   run. It is valid only for the identical candidate digest and only when its
+   mode is at least as strong as the tier. Do not reuse proof for another digest.
+4. **Approve.** Review the plan: commit, tags, rollback digest, tier and mode.
+   Stable publication needs the operator's GO. Record the approval reference and
+   the SHA-256 of `plan.json`.
+5. **Start.**
 
-The worker uses `--lab-mode full` by default. It also reads older plans
-without a lab mode as full plans. For an eligible release, check the prior
-full proof and record the scope decision as described in
-[Select the tests](#select-the-tests). Generate its plan with these arguments.
+   ```bash
+   python3 scripts/ghostfolio/release_run.py start plan.json "$run_directory" \
+     --approval "$approval_reference" --plan-sha256 "$(sha256sum plan.json | cut -d' ' -f1)" \
+     --operation-ref "$operation_reference" --infra-checkout "$infra_checkout" \
+     --product-checkout "$product_checkout" --product-python "$product_python"
+   python3 scripts/ghostfolio/release_run.py status "$run_directory"
+   python3 scripts/ghostfolio/release_run.py resume "$run_directory"
+   ```
 
-```bash
-python3 scripts/release_run.py plan \
-  --commit "$release_commit" --candidate "$candidate_tag" \
-  --previous-tag "$previous_tag" --previous-digest "$previous_digest" \
-  --infra-commit "$infra_commit" --lab-mode regression \
-  --prior-full-revision "$prior_full_revision" \
-  --prior-full-digest "$prior_full_digest" \
-  --prior-full-evidence-ref "$prior_full_evidence_ref" \
-  --scope-decision-ref "$scope_decision_ref" > "$plan_file"
-```
+   `start` launches a detached systemd user unit. `status` reads the durable
+   state. `resume` observes a pending phase first and never resends a write. A
+   failed proof holds the run (`held`). Preserve the run directory and recover as
+   the Infra runbook describes.
 
-Use the full prior Git revision and the immutable `sha256:` digest. Use
-references that let the maintainer find the retained proof and scope decision.
-Retain the approved plan with the private release evidence.
+Phases: `candidate` (RC tag, prerelease, signed build), `labs` (both labs on the
+exact RC digest), `attestation` (upload `lab-qualification.json` to the RC),
+`stable` (tag and release, then check that stable and `latest` equal the
+qualified digest). An n0 plan has no candidate: the stable build is native and
+the runner checks that stable equals `latest`.
 
-Obtain approval for the exact plan. Review the release commit, candidate and
-stable tags, rollback digest, lab mode, and any regression references. Record
-the approval reference and the SHA-256 of the plan file. The worker refuses an
-incomplete regression plan. Use a full plan if the shorter run is ineligible.
-
-```bash
-python3 scripts/release_run.py start "$plan_file" "$run_directory" \
-  --approval "$approval_reference" --plan-sha256 "$plan_digest" \
-  --operation-ref "$operation_reference" --infra-checkout "$infra_checkout" \
-  --product-checkout "$product_checkout" --product-python "$product_python"
-```
-
-Use a new private run directory outside all source checkouts. The command
-prints the detached unit name. Follow the phases with
-`journalctl --user -u UNIT`. Run `status "$run_directory"` to read the last
-durable state. The worker acquires both shared lab leases before publication.
-It retains the lease through verification of the stable release. The worker
-checks the stopped status of both labs. It then uses Infra's
-`--verify-evidence` with the selected mode and exact candidate digest.
-A rejected verdict holds the release before the worker uploads the
-qualification record. During promotion, the worker verifies the stable and
-latest digests.
-
-If a phase stops, preserve the run directory and its lease token file.
-Use `reconcile "$run_directory"` to read the lab reservations, exact one-shot
-identities and journal status. Use `resume "$run_directory"` to verify retained
-results. The worker can adopt a fully verified pending phase. An unresolved
-phase remains held. Do not retry its write. Follow the shared lab runbook to
-recover and release an owned lease after stopped proof. The first live
-adoption requires approval of the exact release and both stopped lab results.
+This repository keeps the workflows the runner depends on: `release-image.yml`
+publishes `:X.Y.Z-rc.N` for an RC prerelease and promotes the exact qualified
+RC index to `:X.Y.Z` and `:latest` without a rebuild. The same workflow builds a
+stable release natively when no RC exists. Route runner defects to Infra.

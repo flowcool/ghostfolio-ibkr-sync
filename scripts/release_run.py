@@ -1,4 +1,7 @@
-"""Supervise a qualified release without an interactive terminal."""
+"""Supervise a qualified release without an interactive terminal.
+
+Superseded by the shared release runner in Infra (docs/releasing.md#shared-release-runner).
+"""
 
 import argparse
 from collections import Counter
