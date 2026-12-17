@@ -8,6 +8,11 @@ Describe the problem and resulting behavior. Keep this PR focused on one change.
 migration steps, rollback. Write "None" if there is no impact. Required, in
 plain words, when the PR is labeled breaking-change or compat. -->
 
+## Release tier
+
+- Release tier: <!-- n0, n1 or n2, with a one-line reason. Doubt means n2.
+  Apply the matching `release-tier:*` label; a CI check requires exactly one. -->
+
 ## Verification
 
 - Command:
@@ -25,7 +30,7 @@ Use synthetic inputs and isolated state. Do not attach secrets or private data.
   dependency/base image. Otherwise write "None" and explain why. -->
 - Lab proof: <!-- For a trigger: tested PR image identity and source commit,
   empty + golden results, retained evidence and final stopped verification.
-  Every release also needs both scenarios on its exact digest. Reuse this proof
+  The release tier sets the release lab gate (see Release tier). Reuse this proof
   only if the digest is identical. -->
 
 See [scope and lab gates](https://github.com/flowcool/ghostfolio-ibkr-sync/blob/main/CONTRIBUTING.md#scope-and-lab-gates).

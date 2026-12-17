@@ -9,6 +9,7 @@
   "schedule": ["* * * * 1"],
   "prConcurrentLimit": 3,
   "prHourlyLimit": 2,
+  "labels": ["release-tier:n1"],
   "automerge": false,
   "platformAutomerge": false,
   "dependencyDashboard": true,
@@ -59,6 +60,7 @@
     {
       "description": "Major upgrades require approval before creating a branch or PR.",
       "matchUpdateTypes": ["major"],
+      "labels": ["release-tier:n2"],
       "dependencyDashboardApproval": true
     }
   ],

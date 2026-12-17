@@ -18,17 +18,32 @@ Plain-language checklist for cutting a release. Why these choices:
 
 ## Lab gates and ownership
 
-Before merge, test the PR image in both empty and golden labs for changes to
+No lab run blocks a merge. A PR needs CI, the offline suite and Pullfrog. For
 financial logic, deduplication or activity identity, Ghostfolio authentication,
-transport or writes, state or journal formats, or a major dependency or base
-image. Other PRs need CI only for this gate. See [contribution rules](../CONTRIBUTING.md#scope-and-lab-gates).
+transport or writes, or state or journal formats, also replay the latest retained
+production report offline with the PR code. A pre-merge lab run is optional
+feedback. See [contribution rules](../CONTRIBUTING.md#scope-and-lab-gates).
 
-Every release passes both labs on its exact digest before production use or
-stable promotion. [Select the required tests](#activity-review-qualification).
-Promote that digest without a rebuild. Reuse pre-merge proof only when the
-digest and required scenarios are identical. Use the RC path below for every
-release, including patches, to qualify before stable promotion. Stable
-publication needs the operator's GO.
+## Release tier
+
+Each PR carries exactly one label: `release-tier:n0`, `n1` or `n2`. A CI check
+fails a PR with none or more than one. Doubt means n2. Renovate and Dependabot
+PRs get `release-tier:n1` from their configuration. Renovate overrides it to
+`release-tier:n2` for a major update. Change a bot label by hand for a base-image
+or runtime change that needs a higher tier.
+
+The release tier is the highest tier merged since the last full lab proof.
+
+| Tier | Change | Release gate |
+| --- | --- | --- |
+| n0 | Docs, CI, tests, release tooling | Stable release without RC or lab |
+| n1 | Security or base-image patch, reads, timeouts, read retries, logging | RC, then the short regression in both labs on the exact RC digest |
+| n2 | Financial rules, identity or deduplication, writes, state or journal format, authentication, major runtime or Ghostfolio version | RC, then the full scenarios in both labs on the exact RC digest |
+
+A new Ghostfolio release triggers an n1 compatibility run, independent of
+connector releases. Promote the qualified digest without a rebuild. Reuse proof
+only for an identical digest. Stable publication needs the operator's GO. The
+shared release runner in Infra executes this gate. [Select the tests](#activity-review-qualification).
 
 Infra owns the shared runner and canonical `docs/runbooks/ghostfolio-lab.md` in
 `flowcool/mylittlemess`. This project owns connector tests and release evidence.
@@ -115,7 +130,8 @@ and verified manifest digest from its `release-manifest` artifact.
 ## Release candidate
 
 A release candidate (RC) supplies the immutable image for the release lab gate.
-Qualify it before stable promotion, including for patch releases.
+Qualify it before stable promotion for an n1 or n2 release tier. An n0 release
+needs no RC.
 
 Tag format: `vX.Y.Z-rc.N`, with `N >= 1` and no leading zeros.
 
