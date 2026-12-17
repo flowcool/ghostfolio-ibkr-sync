@@ -12,7 +12,9 @@
   "labels": ["release-tier:n1"],
   "automerge": false,
   "platformAutomerge": false,
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "ignoreUnstable": true,
   "minimumReleaseAgeBehaviour": "timestamp-required",
   "ignoreDeps": ["ghcr.io/flowcool/ghostfolio-ibkr-sync", "ghostfolio-ibkr-sync"],
