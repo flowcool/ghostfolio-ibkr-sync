@@ -35,15 +35,17 @@ production secrets. Finish connector delivery with a qualified immutable image
 and its evidence. Route deployment work to Infra. A release does not approve a
 production deployment or a Ghostfolio financial operation.
 
-Before merging, test the PR image in both empty first-install and golden-copy
-upgrade labs when the change affects:
+No lab run blocks a merge. When the change affects the items below, also replay
+the latest retained production report offline with the PR code and compare the
+decisions with the expected result. A pre-merge lab run is optional feedback.
 
 - Financial logic, deduplication or activity identity.
 - Ghostfolio authentication, transport or writes.
 - State or journal formats.
-- A major dependency or base image.
 
-Other PRs need CI only for the lab gate. Pullfrog is the sole PR reviewer for
+Each PR carries one `release-tier:n0|n1|n2` label (see [release tier](docs/releasing.md#release-tier)).
+
+Pullfrog is the sole PR reviewer for
 changes beyond documentation. Require a completed review of the final head and
 resolve actionable threads. Docs-only PRs need CI only. Keep all other required
 checks green. Ignore CodeRabbit and the known sticky `pullfrog-approval` status.
@@ -54,8 +56,10 @@ and retain containers, logs and evidence. Stop and verify both owned instances
 after use. Lab work uses standing authority. Broker login, production access,
 financial operations and stable publication keep their separate approvals.
 
-Every release passes both scenarios on its exact digest. Promote that digest
-without rebuilding. Reuse pre-merge proof only when the digest is identical.
+The release tier (label `release-tier:n0|n1|n2`, doubt means n2) sets the
+release gate: n0 needs no RC or lab, n1 the short regression in both labs, n2 the
+full scenarios in both labs, always on the exact RC digest. Promote that digest
+without rebuilding. Reuse proof only when the digest is identical.
 Follow the [release process](docs/releasing.md). Infra owns the shared lab runner
 and its canonical runbook in `flowcool/mylittlemess`, at
 `docs/runbooks/ghostfolio-lab.md`. Report runner defects to Infra. Keep connector

@@ -7,6 +7,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 0
+    labels:
+      - "release-tier:n1"
     cooldown:
       default-days: 14
     groups:
@@ -20,6 +22,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 0
+    labels:
+      - "release-tier:n1"
     cooldown:
       default-days: 7
     groups:
@@ -32,5 +36,7 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 0
+    labels:
+      - "release-tier:n1"
     cooldown:
       default-days: 7
