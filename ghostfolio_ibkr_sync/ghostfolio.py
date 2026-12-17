@@ -9,10 +9,12 @@ failures raise fixed messages for that reason.
 import json
 import logging
 import re
+import time
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal, DecimalException
+from functools import partial
 from math import isfinite
 from typing import Any, TypedDict
 
@@ -170,19 +172,29 @@ def dividend_context(profile: Mapping[str, Any], value: object) -> DividendConte
     )
 
 
+def _retry_read(operation: str, send: Callable[[], requests.Response]) -> requests.Response:
+    """Retry a non-financial request after transient transport failures."""
+    for delay in (1, 2, 4):
+        try:
+            return send()
+        except (requests.ConnectionError, requests.Timeout):
+            log.warning("Ghostfolio %s: connection or timeout error; retry in %d s", operation, delay)
+            time.sleep(delay)
+    return send()
+
+
 def ghost_exchange_access_token(host: str, access_token: str) -> str:
     """Exchange the Ghostfolio security token for a session bearer.
 
-    One POST /api/v1/auth/anonymous, no redirects (a redirect would carry the
-    security token elsewhere) and no retry.  Every failure raises a fixed
-    message: neither the request exception nor the response body is surfaced,
-    as either could echo a credential.
+    POST /api/v1/auth/anonymous validates the existing token and signs a JWT.
+    Reject redirects and use fixed failure messages to protect the credential.
     """
     validate_ghost_host(host)
     try:
-        resp = requests.post(f"{host}/api/v1/auth/anonymous",
-                             json={"accessToken": access_token},
-                             timeout=GHOST_AUTH_TIMEOUT, allow_redirects=False)
+        resp = _retry_read("token exchange", lambda: requests.post(
+            f"{host}/api/v1/auth/anonymous", json={"accessToken": access_token},
+            timeout=GHOST_AUTH_TIMEOUT, allow_redirects=False,
+        ))
     except requests.RequestException:
         raise RuntimeError("Ghostfolio login failed: network error") from None
     if not 200 <= resp.status_code < 300:
@@ -235,8 +247,9 @@ def activity_is_active(activity: Any) -> bool:
 def ghost_get_accounts(config: Config) -> Any:
     """Fetch all accounts from Ghostfolio."""
     url = f"{config['ghost_host']}/api/v1/account"
-    resp = requests.get(url, headers=ghost_headers(config["ghost_token"]), timeout=120,
-                        allow_redirects=False)
+    resp = _retry_read("account list", lambda: requests.get(
+        url, headers=ghost_headers(config["ghost_token"]), timeout=120, allow_redirects=False,
+    ))
     if ghost_response_is_redirect(resp):
         raise RuntimeError(GHOST_REDIRECT_ERROR)
     resp.raise_for_status()
@@ -263,11 +276,11 @@ def ghost_find_account_id(config: Config, account_name: str) -> str | None:
 
 
 def ghost_get_existing_orders(
-    config: Config,
+    config: Config, *, retry_transport: bool = True,
 ) -> tuple[set[str], set[tuple[str, str]], dict[str, Any]]:
     """Fetch all existing activities from Ghostfolio.
 
-    Uses one GET /api/v1/activities (no paging).  The /api/v1/order
+    Fetches the full list through GET /api/v1/activities. The /api/v1/order
     endpoints were deprecated in Ghostfolio 2.248.0 and removed in 3.5.0.
 
     Prefers assetProfile; accepts legacy SymbolProfile only when the current
@@ -295,7 +308,8 @@ def ghost_get_existing_orders(
     # MAX_SAFE_INTEGER), so one call returns one consistent list, with no
     # offset drift if activities are added or deleted between pages.
     # count comes from a separate query, so a mismatch fails closed.
-    resp = requests.get(url, headers=headers, timeout=60, allow_redirects=False)
+    send = partial(requests.get, url, headers=headers, timeout=60, allow_redirects=False)
+    resp = _retry_read("activities", send) if retry_transport else send()
     if ghost_response_is_redirect(resp):
         raise RuntimeError(GHOST_REDIRECT_ERROR)
     resp.raise_for_status()
@@ -679,8 +693,9 @@ def ghost_update_cash_balance(
                   "(Account Information CurrencyPrimary missing from the Flex Query)", account_id)
         return False
     url = f"{config['ghost_host']}/api/v1/account/{account_id}"
-    resp = requests.get(url, headers=ghost_headers(config["ghost_token"]), timeout=120,
-                        allow_redirects=False)
+    resp = _retry_read("cash account", lambda: requests.get(
+        url, headers=ghost_headers(config["ghost_token"]), timeout=120, allow_redirects=False,
+    ))
     if ghost_response_is_redirect(resp):
         raise RuntimeError(GHOST_REDIRECT_ERROR)
     resp.raise_for_status()
@@ -772,14 +787,15 @@ class CorporateReadForbidden(RuntimeError):
 
 
 def ghost_read_exact(config: Config, route: str, *, params: dict[str, str] | None = None) -> dict[str, Any]:
-    """One credential-safe GET with original decimal evidence, never a retry."""
+    """Read original decimal evidence without exposing credentials."""
     validate_ghost_host(config["ghost_host"])
     if not route.startswith("/api/v1/") or "?" in route or "#" in route:
         raise RuntimeError("Invalid corporate-action read route")
     try:
-        response = requests.get(config["ghost_host"] + route,
-                                headers=ghost_headers(config["ghost_token"]),
-                                params=params, timeout=(10, 30), allow_redirects=False)
+        response = _retry_read("corporate-action evidence", lambda: requests.get(
+            config["ghost_host"] + route, headers=ghost_headers(config["ghost_token"]),
+            params=params, timeout=(10, 30), allow_redirects=False,
+        ))
         if response.status_code == 403 and not ghost_response_is_redirect(response):
             raise CorporateReadForbidden("Corporate-action read forbidden")
         if ghost_response_is_redirect(response) or not 200 <= response.status_code < 300:

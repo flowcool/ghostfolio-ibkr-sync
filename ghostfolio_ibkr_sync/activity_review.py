@@ -1131,8 +1131,8 @@ QUALIFIED_EXECUTION: float | None = 28.0
 RECOVERY_WAITS = (0, 2, 5, 10)
 
 
-def snapshot_rows(config: dict[str, Any]) -> list[dict[str, Any]]:
-    snapshot = ghost_get_existing_orders(config)[2]["review_snapshot"]
+def snapshot_rows(config: dict[str, Any], *, retry_transport: bool = True) -> list[dict[str, Any]]:
+    snapshot = ghost_get_existing_orders(config, retry_transport=retry_transport)[2]["review_snapshot"]
     rows = snapshot.get("activities")
     if (not isinstance(rows, list) or snapshot.get("count") != len(rows)
             or any(not isinstance(row, dict) or not isinstance(row.get("id"), str)
@@ -1200,7 +1200,7 @@ def recovery_read(config: dict[str, Any], entry: dict[str, Any]) -> tuple[bool, 
         if wait:
             time.sleep(wait)
         try:
-            rows = snapshot_rows(config)
+            rows = snapshot_rows(config, retry_transport=False)
             observed = next((row for row in rows if row["id"] == entry["activity id"]), None)
             if observed is not None and row_matches(observed, entry["after"], policy):
                 return True, observed
