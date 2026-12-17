@@ -76,17 +76,26 @@ your own project. This project: `ghostfolio-ibkr-sync`.
   production, a login to a real broker or portal (Florent GO per provider),
   production secrets in a lab, and removal of proof. Reserve a shared lab and
   stop it after use (Infra runbook `docs/runbooks/ghostfolio-lab.md`).
-- **Lab gate before merge.** Test the PR image in the lab before merge when the
-  PR changes financial logic, deduplication or activity identity, Ghostfolio
-  authentication, transport or writes, the state or journal format, a recipe,
-  or a major dependency or base image. Connectors replay the latest retained
+- **Lab gate before merge.** No lab run blocks a merge (Florent 2026-12-17). A PR
+  needs CI, the offline suite and Pullfrog. When it changes financial logic,
+  deduplication or activity identity, Ghostfolio authentication, transport or
+  writes, or the state or journal format, also replay the latest retained
   production report offline with the PR code (private copy, off git) and compare
-  the decisions with the expected result; the lab runner needs a published image,
-  so the lab run moves to the release gate (Florent 2026-12-15). Recipes and the
-  engine run an isolated collector lab with synthetic fixtures. Other PRs need CI only.
-- **Lab gate at release.** Every release passes the empty and golden labs on its
-  exact digest. Use the activity-correction-review spec to select the scenarios.
-  Promote that digest without a rebuild.
+  the decisions with the expected result. A pre-merge lab run is optional feedback.
+- **Release tier (same rule in the three Ghostfolio connectors, Florent
+  2026-12-17).** Each PR carries exactly one label. `release-tier:n0`: docs, CI,
+  tests or release tooling. `release-tier:n1`: security or base-image patch,
+  reads, timeouts, read retries, logging. `release-tier:n2`: financial rules,
+  identity or deduplication, writes, state or journal format, authentication,
+  major runtime or Ghostfolio version. Doubt means n2. Pullfrog checks the label.
+- **Lab gate at release.** The release tier is the highest tier merged since the
+  last full lab proof. n0: stable release without RC or lab. n1: RC, then the
+  short regression in both labs on the exact RC digest (synthetic import, exact
+  readback, repeat without duplicate, golden baseline preserved). n2: RC, then
+  the full scenarios in both labs. Reuse proof for an identical digest. Promote
+  the qualified digest without a rebuild. A new Ghostfolio release triggers an n1
+  compatibility run, independent of connector releases; labs follow Ghostfolio
+  `latest`. The shared release runner in Infra executes this gate.
 
 ## Working mode: fast-track
 
@@ -105,23 +114,12 @@ This mode replaces the global per-step ceremony. The invariants above still appl
   its implementation item: replay on `main`, semver tag on the operator's go,
   image pullable; the parent item closes only after it.
 - **Release lab gate.** Publish the immutable RC digest before lab validation.
-  Before an RC digest proceeds to production or stable promotion, require it
-  to pass the versioned infra `lab.py` runner in both `ghostfolio-lab` (empty
-  first-install) and `ghostfolio-lab-golden` (golden-copy upgrade). Two levels
-  (Florent 2026-12-15): a short regression when the reviewed changes leave the
-  correction contracts unchanged, the full correction scenarios otherwise; the
-  activity-correction-review spec owns the selection. Both levels write the same
-  qualification record. A failed or
-  incomplete digest cannot proceed; supersede it with a new RC and run both
-  scenarios for that new digest. The gate does not block image publication.
-  Keep lab credentials separate from
+  The tier rule above selects the scenarios. A failed or incomplete digest cannot
+  proceed; supersede it with a new RC. Keep lab credentials separate from
   production; a production token must not authenticate to either lab. Stop both
-  instances after every run. Run full correction qualification by default.
-  Use the shorter regression only after the runner and release path can verify
-  the evidence required in [the release guide](docs/releasing.md#activity-review-qualification).
-  Operational details live
-  in the shared knowledge concept `operations/ghostfolio/connector-lab.md`;
-  executable commands remain versioned in the infra repository.
+  instances after every run. Operational details live in the shared knowledge
+  concept `operations/ghostfolio/connector-lab.md`; executable commands remain
+  versioned in the infra repository.
 - **Continue authorized work.** Continue through approved implementation, review and release preparation. Reuse the owning item and valid evidence. Split work only for an independent deliverable, repository boundary or new authorization. No mandatory soak, duration or daily-cycle count gates a release. Stable publication and production actions need their recorded GO.
 - **Generated OpenSpec skills.** These rules override them. `openspec-apply-change`
   implements the approved tasks in order. Continue while evidence and context remain sufficient; hand off only with a concrete reason. Change names are
