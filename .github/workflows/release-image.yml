@@ -18,7 +18,7 @@ env:
 
 jobs:
   preflight:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # The full offline gate includes the ten-year retention scenarios and
     # takes longer than the short release metadata preflight.
     timeout-minutes: 30
@@ -172,7 +172,7 @@ jobs:
 
   manifest:
     needs: [preflight, native-image]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -259,7 +259,7 @@ jobs:
   promote-qualified-rc:
     needs: preflight
     if: needs.preflight.outputs.candidate != ''
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
