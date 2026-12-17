@@ -89,13 +89,17 @@ your own project. This project: `ghostfolio-ibkr-sync`.
   identity or deduplication, writes, state or journal format, authentication,
   major runtime or Ghostfolio version. Doubt means n2. Pullfrog checks the label.
 - **Lab gate at release.** The release tier is the highest tier merged since the
-  last full lab proof. n0: stable release without RC or lab. n1: RC, then the
-  short regression in both labs on the exact RC digest (synthetic import, exact
-  readback, repeat without duplicate, golden baseline preserved). n2: RC, then
-  the full scenarios in both labs. Reuse proof for an identical digest. Promote
-  the qualified digest without a rebuild. A new Ghostfolio release triggers an n1
-  compatibility run, independent of connector releases; labs follow Ghostfolio
-  `latest`. The shared release runner in Infra executes this gate.
+  last stable release. n0: stable release without RC or lab. n1: RC, then the
+  common smoke on the empty lab only, on the exact RC digest: the candidate
+  against Ghostfolio `latest`, a self-seeded synthetic fixture with one row per
+  activity type, exact readback, second pass with zero writes. n2: RC, the smoke,
+  plus only the scenarios of the changed area, named in the PR (Florent
+  2026-12-17). The Golden lab runs only for a major Ghostfolio upgrade, a data
+  migration or a state or journal format change. Reuse proof for an identical
+  digest. Promote the qualified digest without a rebuild. A new Ghostfolio
+  release triggers an n1 compatibility smoke, independent of connector releases;
+  labs follow Ghostfolio `latest`. The shared release runner in Infra executes
+  this gate.
 
 ## Working mode: fast-track
 
