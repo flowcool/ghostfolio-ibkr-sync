@@ -18,6 +18,12 @@
   "ignoreDeps": ["ghcr.io/flowcool/ghostfolio-ibkr-sync", "ghostfolio-ibkr-sync"],
   "packageRules": [
     {
+      "description": "Own image bump in compose files is release tooling (n0). Inert while ignoreDeps lists the image; compose files use :latest.",
+      "matchManagers": ["docker-compose"],
+      "matchPackageNames": ["ghcr.io/flowcool/ghostfolio-ibkr-sync"],
+      "labels": ["release-tier:n0"]
+    },
+    {
       "description": "Keep the complete pinned Python dependency closure together after the review window.",
       "matchManagers": ["pip_requirements", "pep621"],
       "minimumReleaseAge": "14 days",
