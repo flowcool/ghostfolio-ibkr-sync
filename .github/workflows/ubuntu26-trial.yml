@@ -63,6 +63,16 @@ jobs:
           flavor: latest=false
       - name: Fix build timestamps to the release commit
         run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+      - name: Start disposable registry
+        run: |
+          mkdir -p "$RUNNER_TEMP/registry"
+          docker run --rm -d --name trial-registry -p 127.0.0.1:5000:5000 \
+            -v "$RUNNER_TEMP/registry:/var/lib/registry" registry:3@sha256:41d26afe8fcc6a4207477775043700b6a3af939268b9d5b44b8af9bd6aeef2c0
+          if ! curl --retry 12 --retry-all-errors --retry-delay 1 --max-time 2 \
+            --fail --silent --show-error http://127.0.0.1:5000/v2/; then
+            docker logs trial-registry
+            exit 1
+          fi
       - name: Build native runtime for validation
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -100,12 +110,6 @@ jobs:
           exit-code: "0"
       - name: Check isolated read-only runtime modes and container logs
         run: bash -x scripts/check_container_runtime.sh ibkr-release:check
-      - name: Start disposable registry
-        run: |
-          mkdir -p "$RUNNER_TEMP/registry"
-          docker run --rm -d --name trial-registry -p 127.0.0.1:5000:5000 \
-            -v "$RUNNER_TEMP/registry:/var/lib/registry" registry:3
-          curl --retry 10 --retry-connrefused --fail --silent http://127.0.0.1:5000/v2/
       - name: Publish checked native image by digest, with SBOM and provenance
         id: image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -175,8 +179,12 @@ jobs:
             sudo tar -C "$RUNNER_TEMP/registry" -xf "$RUNNER_TEMP/native/$arch.registry.tar"
           done
           docker run --rm -d --name trial-registry -p 127.0.0.1:5000:5000 \
-            -v "$RUNNER_TEMP/registry:/var/lib/registry" registry:3
-          curl --retry 10 --retry-connrefused --fail --silent http://127.0.0.1:5000/v2/
+            -v "$RUNNER_TEMP/registry:/var/lib/registry" registry:3@sha256:41d26afe8fcc6a4207477775043700b6a3af939268b9d5b44b8af9bd6aeef2c0
+          if ! curl --retry 12 --retry-all-errors --retry-delay 1 --max-time 2 \
+            --fail --silent --show-error http://127.0.0.1:5000/v2/; then
+            docker logs trial-registry
+            exit 1
+          fi
       - name: Assemble and recover without a build
         run: python scripts/ubuntu26_trial.py recovery
       - if: always()
