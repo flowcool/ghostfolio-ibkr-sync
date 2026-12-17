@@ -1549,6 +1549,26 @@ def test_review_runtime_removed_account_stops_cash_if_journal_pending(tmp_path, 
     assert len(server.writes) == 1
 
 
+def test_review_recovery_transport_failure_uses_only_confirmation_schedule(monkeypatch):
+    waits, calls = [], []
+    monkeypatch.setattr(review.time, "sleep", waits.append)
+
+    def get(url, **kwargs):
+        calls.append(url)
+        raise requests.ConnectionError("synthetic transport failure")
+
+    monkeypatch.setattr(requests, "get", get)
+    entry = {
+        "activity id": "row1", "destination account": "acc",
+        "before": review.plain(destination()),
+        "after": review.plain(destination(quantity=Decimal("10"))),
+    }
+    config = {"ghost_host": "http://ghost:3333", "ghost_token": "synthetic-token"}
+    assert review.recovery_read(config, entry) == (False, None)
+    assert len(calls) == 4
+    assert waits == [2, 5, 10]
+
+
 @pytest.mark.parametrize("invalid", [False, True])
 def test_review_recovery_diagnostic_reports_only_stable_drift(monkeypatch, caplog, invalid):
     row = destination(quantity=Decimal("99"), updatedAt="2026-08-03T00:00:00Z")
@@ -1556,7 +1576,7 @@ def test_review_recovery_diagnostic_reports_only_stable_drift(monkeypatch, caplo
     row["valueInBaseCurrency"] = Decimal("9999")
     if invalid:
         row["date"] = "unsupported date"
-    monkeypatch.setattr(review, "snapshot_rows", lambda config: [row])
+    monkeypatch.setattr(review, "snapshot_rows", lambda config, **kwargs: [row])
     monkeypatch.setattr(review.time, "sleep", lambda wait: None)
     # Historical journals may contain the original full GET row.
     entry = {"activity id": "row1", "destination account": "acc",

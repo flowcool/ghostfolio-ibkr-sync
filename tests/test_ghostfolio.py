@@ -195,10 +195,15 @@ def test_unknown_400_fails_hard_without_retry(monkeypatch, message):
 
 
 def test_import_network_error_returns_false(monkeypatch):
+    attempts = []
+
     def boom(*a, **k):
+        attempts.append(a)
         raise requests.ConnectionError("down")
+
     monkeypatch.setattr(requests, "post", boom)
     assert ghostfolio.ghost_import_activities(CFG, [{"symbol": "KO"}]) == ([], False)
+    assert len(attempts) == 1
 
 
 def test_import_rejects_redirect_without_following(monkeypatch, caplog):
@@ -299,8 +304,9 @@ def test_account_read_timeout_preserves_write_timeout(monkeypatch):
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_account_read_timeout_never_retries_or_writes(monkeypatch, dry_run):
-    calls = []
+def test_account_read_timeout_exhausts_retries_without_writing(monkeypatch, dry_run):
+    calls, waits = [], []
+    monkeypatch.setattr("time.sleep", waits.append)
 
     def get(url, **kwargs):
         calls.append((url, kwargs["timeout"]))
@@ -310,7 +316,58 @@ def test_account_read_timeout_never_retries_or_writes(monkeypatch, dry_run):
     monkeypatch.setattr(requests, "put", lambda *a, **k: pytest.fail("no PUT after read timeout"))
     with pytest.raises(requests.ReadTimeout):
         ghostfolio.ghost_update_cash_balance({**CFG, "dry_run": dry_run}, "9", 1.0, "EUR")
-    assert calls == [(f"{CFG['ghost_host']}/api/v1/account/9", 120)]
+    assert calls == [(CFG["ghost_host"] + "/api/v1/account/9", 120)] * 4
+    assert waits == [1, 2, 4]
+
+
+@pytest.mark.parametrize("failures", [
+    [requests.ReadTimeout],
+    [requests.ConnectionError, requests.ConnectTimeout],
+])
+def test_cash_read_retries_then_updates_once(monkeypatch, failures):
+    waits, get_calls, put_calls = [], [], []
+    monkeypatch.setattr("time.sleep", waits.append)
+
+    def get(url, **kwargs):
+        get_calls.append((url, kwargs["timeout"]))
+        if len(get_calls) <= len(failures):
+            raise failures[len(get_calls) - 1]("synthetic transport failure")
+        return Resp({"id": "9", "currency": "EUR", "name": "IBKR"})
+
+    def put(url, **kwargs):
+        put_calls.append((url, kwargs["timeout"]))
+        raise requests.ReadTimeout("uncertain cash write")
+
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(requests, "put", put)
+    with pytest.raises(requests.ReadTimeout, match="uncertain cash write"):
+        ghostfolio.ghost_update_cash_balance(CFG, "9", 1.0, "EUR")
+    url = CFG["ghost_host"] + "/api/v1/account/9"
+    assert get_calls == [(url, 120)] * (len(failures) + 1)
+    assert put_calls == [(url, 30)]
+    assert waits == [1, 2][:len(failures)]
+
+
+def test_token_exchange_retries_transport_but_does_not_retry_http(monkeypatch, caplog):
+    waits, calls = [], []
+    monkeypatch.setattr("time.sleep", waits.append)
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs["allow_redirects"]))
+        if len(calls) == 1:
+            raise requests.ConnectionError("synthetic-secret")
+        return Resp({"authToken": "synthetic-token"})
+
+    monkeypatch.setattr(requests, "post", post)
+    assert ghostfolio.ghost_exchange_access_token(CFG["ghost_host"], "synthetic-secret") == "synthetic-token"
+    assert calls == [(CFG["ghost_host"] + "/api/v1/auth/anonymous", False)] * 2
+    assert waits == [1]
+    assert "synthetic-secret" not in caplog.text
+
+    monkeypatch.setattr(requests, "post", lambda *a, **k: Resp(status=503))
+    with pytest.raises(RuntimeError, match="HTTP 503"):
+        ghostfolio.ghost_exchange_access_token(CFG["ghost_host"], "synthetic-secret")
+    assert waits == [1]
 
 
 def test_find_account_by_name_and_missing_account(monkeypatch):

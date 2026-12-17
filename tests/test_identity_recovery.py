@@ -500,6 +500,8 @@ def test_v2_partial_recovery_submit_readback_and_simulation_gates(case, submissi
     s["get"].side_effect = sequence
     with pytest.raises(RuntimeError):
         dispatch_recovery(s)
+    if fault == "simulation_timeout":
+        assert s["get"].call_count == 3
     assert s["post"].call_count == (0 if fault.startswith("pre_") else 1)
     assert journal_state(s)["status"] == ("prepared" if fault.startswith("pre_")
                                          else "accepted_unverified")

@@ -404,7 +404,8 @@ def submit(source: Path, destination: Path, evidence: Path, evidence_sha256: str
 
         try:
             _, historical, positions = ghost_get_existing_orders(
-                {"ghost_host": host, "ghost_token": token, "dry_run": True})
+                {"ghost_host": host, "ghost_token": token, "dry_run": True},
+                retry_transport=False)
         except requests.RequestException:
             raise RuntimeError("Normal simulation read unresolved; inspect durable journal") from None
         groups = parse_cash_dividends(source_bytes.decode())
