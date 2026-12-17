@@ -34,7 +34,7 @@ jobs:
       contents: read
     env:
       IMAGE: localhost:5000/trial/connector
-      RELEASE_APP_VERSION: 99.0.0-rc.1
+      RELEASE_APP_VERSION: 99.0.0
       RELEASE_REVISION: ${{ github.sha }}
     steps:
       - name: Confirm native Ubuntu runner
