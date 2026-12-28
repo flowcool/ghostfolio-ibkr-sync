@@ -68,7 +68,7 @@ jobs:
           persist-credentials: false
       - name: Run agent
         if: steps.scope.outputs.review == 'true'
-        uses: pullfrog/pullfrog@ae4145b3d72b3f4aa045e2352dc6b2c7538daeeb # v0 tag, resolved 2026-10-21
+        uses: pullfrog/pullfrog@11e08f7ac34d3a6357c718a50229bea83e32587a # v0 tag, resolved 2026-10-21
         with:
           prompt: ${{ inputs.prompt }}
         env:
